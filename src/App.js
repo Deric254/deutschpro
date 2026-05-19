@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 
 // ─── SPEECH SYNTHESIS ────────────────────────────────────────────────────────
 function speak(text, rate = 0.8) {
@@ -382,11 +382,11 @@ export default function App() {
   const [quizDone, setQuizDone] = useState(false);
   const [quizType, setQuizType] = useState("standard");
 
-  const [voicesLoaded, setVoicesLoaded] = useState(false);
+  
   useEffect(() => {
-    const load = () => setVoicesLoaded(true);
+    const load = () => {};
     window.speechSynthesis?.addEventListener("voiceschanged", load);
-    if (window.speechSynthesis?.getVoices().length) setVoicesLoaded(true);
+    window.speechSynthesis?.getVoices();
     return () => window.speechSynthesis?.removeEventListener("voiceschanged", load);
   }, []);
 
@@ -396,7 +396,7 @@ export default function App() {
 
   const totalLessons = FOUNDATIONS.length + LESSONS.length;
   const completedCount = Object.keys(completedLessons).length;
-  const totalXPPossible = [...FOUNDATIONS, ...LESSONS].reduce((a, l) => a + l.xp, 0);
+  
   const avgScore = quizHistory.length ? Math.round(quizHistory.reduce((a, q) => a + q.pct, 0) / quizHistory.length) : 0;
   const proficiency = getProfLabel(avgScore || Math.round((completedCount / totalLessons) * 50));
 
@@ -1049,7 +1049,7 @@ export default function App() {
               <div className="dash-title">🏆 CEFR Level Tracker</div>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
                 {["Foundation", "A1", "A2", "B1", "B2", "C1"].map(l => {
-                  const active = proficiency.includes(l.replace("Foundation", "Foundation"));
+                  
                   const isActive = proficiency.startsWith(l) || (l === "Foundation" && proficiency.includes("Foundation"));
                   return (
                     <div key={l} style={{ flex: 1, textAlign: "center" }}>
