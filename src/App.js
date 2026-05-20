@@ -1,694 +1,643 @@
 import { useState, useEffect } from "react";
 
-// ─── SPEECH SYNTHESIS ────────────────────────────────────────────────────────
-function speak(text, rate = 0.8) {
-  if (!window.speechSynthesis) return;
-  window.speechSynthesis.cancel();
-  const utt = new SpeechSynthesisUtterance(text);
-  utt.lang = "de-DE";
-  utt.rate = rate;
-  utt.pitch = 1;
-  const voices = window.speechSynthesis.getVoices();
-  const german = voices.find(v => v.lang.startsWith("de"));
-  if (german) utt.voice = german;
-  window.speechSynthesis.speak(utt);
+// ─── PERSISTENT STORAGE HOOK ─────────────────────────────────────────────────
+function useStorage(key, defaultValue) {
+  const [value, setValue] = useState(() => {
+    try {
+      const stored = localStorage.getItem("deutschpro_" + key);
+      return stored !== null ? JSON.parse(stored) : defaultValue;
+    } catch { return defaultValue; }
+  });
+  const set = (val) => {
+    setValue(prev => {
+      const next = typeof val === "function" ? val(prev) : val;
+      try { localStorage.setItem("deutschpro_" + key, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+  return [value, set];
 }
 
-// ─── CURRICULUM DATA ─────────────────────────────────────────────────────────
+// ─── SPEECH ENGINE ────────────────────────────────────────────────────────────
+const SpeechEngine = {
+  voices: [],
+  init() {
+    const load = () => { this.voices = window.speechSynthesis?.getVoices() || []; };
+    load();
+    window.speechSynthesis?.addEventListener("voiceschanged", load);
+  },
+  getVoice() {
+    for (const lang of ["de-DE","de-AT","de-CH","de"]) {
+      const v = this.voices.find(v => v.lang === lang);
+      if (v) return v;
+    }
+    return this.voices.find(v => v.lang.startsWith("de")) || null;
+  },
+  speak(text, rate = 0.82, onEnd = null) {
+    if (!window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.lang = "de-DE"; utt.rate = rate; utt.pitch = 1; utt.volume = 1;
+    const voice = this.getVoice();
+    if (voice) utt.voice = voice;
+    if (onEnd) utt.onend = onEnd;
+    window.speechSynthesis.speak(utt);
+  }
+};
 
+// ─── ALPHABET DATA ────────────────────────────────────────────────────────────
 const ALPHABET = [
-  { letter: "A a", sound: "ah", example: "Apfel", meaning: "Apple", ipa: "/aː/" },
-  { letter: "B b", sound: "beh", example: "Ball", meaning: "Ball", ipa: "/beː/" },
-  { letter: "C c", sound: "tseh", example: "Computer", meaning: "Computer", ipa: "/tseː/" },
-  { letter: "D d", sound: "deh", example: "Deutsch", meaning: "German", ipa: "/deː/" },
-  { letter: "E e", sound: "eh", example: "Essen", meaning: "Food", ipa: "/eː/" },
-  { letter: "F f", sound: "eff", example: "Freund", meaning: "Friend", ipa: "/ɛf/" },
-  { letter: "G g", sound: "geh", example: "Garten", meaning: "Garden", ipa: "/ɡeː/" },
-  { letter: "H h", sound: "hah", example: "Haus", meaning: "House", ipa: "/haː/" },
-  { letter: "I i", sound: "ee", example: "Insel", meaning: "Island", ipa: "/iː/" },
-  { letter: "J j", sound: "yot", example: "Jahr", meaning: "Year", ipa: "/jɔt/" },
-  { letter: "K k", sound: "kah", example: "Kind", meaning: "Child", ipa: "/kaː/" },
-  { letter: "L l", sound: "ell", example: "Licht", meaning: "Light", ipa: "/ɛl/" },
-  { letter: "M m", sound: "emm", example: "Mutter", meaning: "Mother", ipa: "/ɛm/" },
-  { letter: "N n", sound: "enn", example: "Nacht", meaning: "Night", ipa: "/ɛn/" },
-  { letter: "O o", sound: "oh", example: "Ort", meaning: "Place", ipa: "/oː/" },
-  { letter: "P p", sound: "peh", example: "Park", meaning: "Park", ipa: "/peː/" },
-  { letter: "Q q", sound: "koo", example: "Quelle", meaning: "Source", ipa: "/kuː/" },
-  { letter: "R r", sound: "err", example: "Rot", meaning: "Red", ipa: "/ɛʁ/" },
-  { letter: "S s", sound: "ess", example: "Sonne", meaning: "Sun", ipa: "/ɛs/" },
-  { letter: "T t", sound: "teh", example: "Tisch", meaning: "Table", ipa: "/teː/" },
-  { letter: "U u", sound: "oo", example: "Uhr", meaning: "Clock", ipa: "/uː/" },
-  { letter: "V v", sound: "fow", example: "Vogel", meaning: "Bird", ipa: "/faʊ/" },
-  { letter: "W w", sound: "veh", example: "Wasser", meaning: "Water", ipa: "/veː/" },
-  { letter: "X x", sound: "iks", example: "Xylophon", meaning: "Xylophone", ipa: "/ɪks/" },
-  { letter: "Y y", sound: "üpsilon", example: "Yoga", meaning: "Yoga", ipa: "/ˈʏpsɪlɔn/" },
-  { letter: "Z z", sound: "tset", example: "Zeit", meaning: "Time", ipa: "/tsɛt/" },
-  { letter: "Ä ä", sound: "ae", example: "Äpfel", meaning: "Apples", ipa: "/ɛː/" },
-  { letter: "Ö ö", sound: "oe", example: "Öl", meaning: "Oil", ipa: "/øː/" },
-  { letter: "Ü ü", sound: "ue", example: "Über", meaning: "Over/About", ipa: "/yː/" },
-  { letter: "ß", sound: "ess-tset", example: "Straße", meaning: "Street", ipa: "/ɛsˈtsɛt/" },
+  { letter:"A a", sound:"ah", ipa:"/aː/", word:"Apfel", meaning:"Apple" },
+  { letter:"B b", sound:"beh", ipa:"/beː/", word:"Ball", meaning:"Ball" },
+  { letter:"C c", sound:"tseh", ipa:"/tseː/", word:"Computer", meaning:"Computer" },
+  { letter:"D d", sound:"deh", ipa:"/deː/", word:"Deutsch", meaning:"German" },
+  { letter:"E e", sound:"eh", ipa:"/eː/", word:"Essen", meaning:"Food" },
+  { letter:"F f", sound:"eff", ipa:"/ɛf/", word:"Freund", meaning:"Friend" },
+  { letter:"G g", sound:"geh", ipa:"/ɡeː/", word:"Garten", meaning:"Garden" },
+  { letter:"H h", sound:"hah", ipa:"/haː/", word:"Haus", meaning:"House" },
+  { letter:"I i", sound:"ee", ipa:"/iː/", word:"Insel", meaning:"Island" },
+  { letter:"J j", sound:"yot", ipa:"/jɔt/", word:"Jahr", meaning:"Year" },
+  { letter:"K k", sound:"kah", ipa:"/kaː/", word:"Kind", meaning:"Child" },
+  { letter:"L l", sound:"ell", ipa:"/ɛl/", word:"Licht", meaning:"Light" },
+  { letter:"M m", sound:"emm", ipa:"/ɛm/", word:"Mutter", meaning:"Mother" },
+  { letter:"N n", sound:"enn", ipa:"/ɛn/", word:"Nacht", meaning:"Night" },
+  { letter:"O o", sound:"oh", ipa:"/oː/", word:"Ort", meaning:"Place" },
+  { letter:"P p", sound:"peh", ipa:"/peː/", word:"Park", meaning:"Park" },
+  { letter:"Q q", sound:"koo", ipa:"/kuː/", word:"Quelle", meaning:"Source" },
+  { letter:"R r", sound:"err", ipa:"/ɛʁ/", word:"Rot", meaning:"Red" },
+  { letter:"S s", sound:"ess", ipa:"/ɛs/", word:"Sonne", meaning:"Sun" },
+  { letter:"T t", sound:"teh", ipa:"/teː/", word:"Tisch", meaning:"Table" },
+  { letter:"U u", sound:"oo", ipa:"/uː/", word:"Uhr", meaning:"Clock" },
+  { letter:"V v", sound:"fow", ipa:"/faʊ/", word:"Vogel", meaning:"Bird" },
+  { letter:"W w", sound:"veh", ipa:"/veː/", word:"Wasser", meaning:"Water" },
+  { letter:"X x", sound:"iks", ipa:"/ɪks/", word:"Xylophon", meaning:"Xylophone" },
+  { letter:"Y y", sound:"üpsilon", ipa:"/ʏpsɪlɔn/", word:"Yoga", meaning:"Yoga" },
+  { letter:"Z z", sound:"tset", ipa:"/tsɛt/", word:"Zeit", meaning:"Time" },
+  { letter:"Ä ä", sound:"ae", ipa:"/ɛː/", word:"Äpfel", meaning:"Apples" },
+  { letter:"Ö ö", sound:"oe", ipa:"/øː/", word:"Öl", meaning:"Oil" },
+  { letter:"Ü ü", sound:"ue", ipa:"/yː/", word:"Über", meaning:"Over" },
+  { letter:"ß", sound:"ess-tset", ipa:"/ɛsˈtsɛt/", word:"Straße", meaning:"Street" },
 ];
 
 const PHONICS = [
-  { pattern: "ei", sound: "eye (like 'eye')", examples: ["ein", "zwei", "mein"], tip: "Always sounds like English 'eye'" },
-  { pattern: "ie", sound: "ee (like 'see')", examples: ["sie", "wie", "nie"], tip: "Always sounds like English 'ee'" },
-  { pattern: "eu / äu", sound: "oy (like 'boy')", examples: ["heute", "neu", "Bäume"], tip: "Like 'oy' in 'boy'" },
-  { pattern: "au", sound: "ow (like 'house')", examples: ["auch", "Haus", "laut"], tip: "Like 'ow' in 'how'" },
-  { pattern: "ch (after a,o,u)", sound: "kh (guttural)", examples: ["Bach", "noch", "Buch"], tip: "Back of throat, like Scottish 'loch'" },
-  { pattern: "ch (after e,i)", sound: "sh-y hybrid", examples: ["ich", "nicht", "mich"], tip: "Soft hiss — like 'hue' without the h" },
-  { pattern: "sch", sound: "sh (like 'shoe')", examples: ["Schule", "schön", "Fisch"], tip: "Always 'sh' — never 's'+'ch'" },
-  { pattern: "sp / st (start)", sound: "shp / sht", examples: ["sprechen", "Stadt", "Spiel"], tip: "At start of words: sp=shp, st=sht" },
-  { pattern: "w", sound: "v (like 'van')", examples: ["Wasser", "wir", "was"], tip: "German W is always English V!" },
-  { pattern: "v", sound: "f (like 'fan')", examples: ["Vogel", "vor", "von"], tip: "German V is usually English F" },
-  { pattern: "z", sound: "ts (like 'cats')", examples: ["Zeit", "zwei", "zehn"], tip: "Always 'ts' sound — never 'z'" },
-  { pattern: "qu", sound: "kv", examples: ["Quelle", "quer"], tip: "Like 'kv' — not English 'kw'" },
+  { pattern:"ei", pronunciation:"eye", tip:"Like 'eye' in English. NEVER 'ee'!", words:[{de:"ein",en:"a/one"},{de:"zwei",en:"two"},{de:"mein",en:"my"},{de:"nein",en:"no"}] },
+  { pattern:"ie", pronunciation:"ee", tip:"Always 'ee'. The order is reversed from English!", words:[{de:"sie",en:"she/they"},{de:"wie",en:"how"},{de:"nie",en:"never"},{de:"viel",en:"much"}] },
+  { pattern:"eu / äu", pronunciation:"oy", tip:"Like 'boy' or 'toy'. Never 'oo'.", words:[{de:"heute",en:"today"},{de:"neu",en:"new"},{de:"Freund",en:"friend"},{de:"Bäume",en:"trees"}] },
+  { pattern:"au", pronunciation:"ow", tip:"Like 'how' or 'cow'. Never 'aw'.", words:[{de:"auch",en:"also"},{de:"Haus",en:"house"},{de:"laut",en:"loud"},{de:"Frau",en:"woman"}] },
+  { pattern:"ch (after a,o,u)", pronunciation:"kh (guttural)", tip:"Back of throat — like Scottish 'loch'. NOT 'ch' as in 'church'!", words:[{de:"Bach",en:"stream"},{de:"noch",en:"still"},{de:"Buch",en:"book"},{de:"ach",en:"oh!"}] },
+  { pattern:"ch (after e,i)", pronunciation:"hy (soft)", tip:"Soft hiss from front of mouth — like the h in 'hue'. Very different from above!", words:[{de:"ich",en:"I"},{de:"nicht",en:"not"},{de:"mich",en:"me"},{de:"echt",en:"real"}] },
+  { pattern:"sch", pronunciation:"sh", tip:"Always 'sh' like 'shoe'. Three letters, one sound. Never separate.", words:[{de:"Schule",en:"school"},{de:"schön",en:"beautiful"},{de:"Fisch",en:"fish"},{de:"waschen",en:"to wash"}] },
+  { pattern:"sp / st (word start)", pronunciation:"shp / sht", tip:"ONLY at word start: sp=shp, st=sht. In middle of word: normal s+p or s+t.", words:[{de:"sprechen",en:"to speak"},{de:"Stadt",en:"city"},{de:"Spiel",en:"game"},{de:"Stein",en:"stone"}] },
+  { pattern:"w", pronunciation:"v (as in van)", tip:"German W always sounds like English V. No exceptions!", words:[{de:"Wasser",en:"water"},{de:"wir",en:"we"},{de:"was",en:"what"},{de:"Wort",en:"word"}] },
+  { pattern:"v", pronunciation:"f (as in fan)", tip:"German V usually sounds like English F. Some foreign words keep the v sound.", words:[{de:"Vogel",en:"bird"},{de:"vor",en:"before"},{de:"von",en:"from"},{de:"Vater",en:"father"}] },
+  { pattern:"z", pronunciation:"ts (as in cats)", tip:"Always 'ts'. Never the English z/buzz sound. EVER.", words:[{de:"Zeit",en:"time"},{de:"zwei",en:"two"},{de:"zehn",en:"ten"},{de:"Zug",en:"train"}] },
+  { pattern:"ü", pronunciation:"ew (rounded)", tip:"Say 'ee' then push your lips forward into an 'oo' shape. Unique to German!", words:[{de:"über",en:"over"},{de:"müde",en:"tired"},{de:"fünf",en:"five"},{de:"grün",en:"green"}] },
+  { pattern:"ö", pronunciation:"er (rounded)", tip:"Say 'ay' then round your lips. Like French 'eu'. No English equivalent.", words:[{de:"schön",en:"beautiful"},{de:"hören",en:"to hear"},{de:"Öl",en:"oil"},{de:"möchte",en:"would like"}] },
+  { pattern:"ä", pronunciation:"eh (open)", tip:"Like 'air' without the r. Similar to 'bed' or 'head' in English.", words:[{de:"Äpfel",en:"apples"},{de:"Mädchen",en:"girl"},{de:"spät",en:"late"},{de:"wählen",en:"to choose"}] },
 ];
 
+// ─── FOUNDATIONS ──────────────────────────────────────────────────────────────
 const FOUNDATIONS = [
   {
-    id: "sounds", title: "German Sounds & Alphabet", emoji: "🔤", level: "Foundation",
-    color: "#00d4aa", xp: 30,
-    description: "Before words — master how German sounds. The alphabet + special characters.",
+    id:"alphabet", title:"The German Alphabet", emoji:"🔤", level:"Foundation", color:"#00d4aa", xp:30,
+    desc:"30 letters including special German characters Ä Ö Ü ß. Master these sounds before anything else.",
     items: ALPHABET.map(a => ({
-      de: a.letter, en: a.sound, extra: a.ipa,
-      example: `${a.example} = ${a.meaning}`, speak: a.example
+      de: a.letter, en: `${a.sound} · ${a.ipa}`,
+      extra: `Example word: ${a.word} = ${a.meaning}`,
+      example: `The letter ${a.letter} sounds like "${a.sound}". Word: ${a.word} (${a.meaning})`,
+      speak: a.word, speakSlow: a.word
     }))
   },
   {
-    id: "phonics", title: "German Phonics Rules", emoji: "🎵", level: "Foundation",
-    color: "#a78bfa", xp: 40,
-    description: "The rules that make German pronunciation consistent and logical.",
+    id:"phonics", title:"German Sound Rules", emoji:"🎵", level:"Foundation", color:"#a78bfa", xp:40,
+    desc:"14 rules that make German pronunciation consistent. Learn these and you can read anything aloud.",
     items: PHONICS.map(p => ({
-      de: p.pattern, en: p.sound, extra: p.tip,
-      example: p.examples.join(" · "), speak: p.examples[0]
+      de: p.pattern, en: `sounds like "${p.pronunciation}"`,
+      extra: p.tip,
+      example: p.words.map(w => `${w.de} = ${w.en}`).join("  ·  "),
+      speak: p.words[0].de, speakSlow: p.words[0].de
     }))
   },
   {
-    id: "articles", title: "Der, Die, Das — Articles", emoji: "📌", level: "Foundation",
-    color: "#f59e0b", xp: 45,
-    description: "Every German noun has a gender. This is the most important foundation rule.",
-    items: [
-      { de: "der", en: "the (masculine)", extra: "Used for male nouns", example: "der Mann = the man", speak: "der Mann" },
-      { de: "die", en: "the (feminine)", extra: "Used for female nouns + ALL plurals", example: "die Frau = the woman", speak: "die Frau" },
-      { de: "das", en: "the (neuter)", extra: "Used for neuter nouns", example: "das Kind = the child", speak: "das Kind" },
-      { de: "ein", en: "a/an (masculine/neuter)", extra: "Indefinite article — masc/neuter", example: "ein Mann = a man", speak: "ein Mann" },
-      { de: "eine", en: "a/an (feminine)", extra: "Indefinite article — feminine", example: "eine Frau = a woman", speak: "eine Frau" },
-      { de: "kein/keine", en: "no / not a", extra: "Negation of ein/eine", example: "kein Problem = no problem", speak: "kein Problem" },
-      { de: "die (plural)", en: "the (all plurals)", extra: "All genders use 'die' in plural", example: "die Männer = the men", speak: "die Männer" },
-      { de: "Genus", en: "Grammatical Gender", extra: "Must be memorized with each noun", example: "Learn: der Tisch, die Lampe, das Buch", speak: "der Tisch, die Lampe, das Buch" },
+    id:"articles", title:"Der, Die, Das — Articles & Gender", emoji:"📌", level:"Foundation", color:"#f59e0b", xp:45,
+    desc:"Every German noun has a grammatical gender. This is the most critical foundation concept.",
+    items:[
+      { de:"der", en:"the (masculine nouns)", extra:"der Mann, der Tisch, der Hund, der Tag", example:"Der Mann ist groß. (The man is tall.)", speak:"Der Mann ist groß", speakSlow:"der" },
+      { de:"die", en:"the (feminine nouns)", extra:"die Frau, die Lampe, die Katze, die Zeit", example:"Die Frau ist klug. (The woman is smart.)", speak:"Die Frau ist klug", speakSlow:"die" },
+      { de:"das", en:"the (neuter nouns)", extra:"das Kind, das Buch, das Auto, das Haus", example:"Das Kind lacht. (The child laughs.)", speak:"Das Kind lacht", speakSlow:"das" },
+      { de:"die (plural)", en:"the — ALL plurals use die", extra:"No matter the gender, all plurals = die", example:"die Männer, die Frauen, die Kinder, die Bücher", speak:"die Männer, die Frauen, die Kinder", speakSlow:"die Männer" },
+      { de:"ein / eine", en:"a / an (indefinite article)", extra:"ein = masc+neuter · eine = feminine", example:"ein Mann, ein Kind, eine Frau, eine Lampe", speak:"ein Mann, ein Kind, eine Frau", speakSlow:"ein, eine" },
+      { de:"kein / keine", en:"no / not a (negation)", extra:"Negates nouns — mirrors ein/eine", example:"Kein Problem! Keine Zeit! Kein Geld!", speak:"Kein Problem, keine Zeit, kein Geld", speakSlow:"kein, keine" },
+      { de:"mein / meine", en:"my (possessive)", extra:"mein = masc+neuter · meine = fem+plural", example:"mein Vater, mein Kind, meine Mutter, meine Eltern", speak:"mein Vater, meine Mutter", speakSlow:"mein, meine" },
+      { de:"RULE: Always learn gender with the word!", en:"Never learn 'Tisch' — learn 'DER Tisch'", extra:"Gender must be memorised with each noun", example:"DER Tisch · DIE Lampe · DAS Buch — always together!", speak:"der Tisch, die Lampe, das Buch", speakSlow:"der Tisch" },
     ]
   },
   {
-    id: "numbers_basic", title: "Numbers 1–100", emoji: "🔢", level: "Foundation",
-    color: "#ff6b6b", xp: 35,
-    description: "Count in German from scratch — the building blocks of all numbers.",
-    items: [
-      { de: "null", en: "0", extra: "zero", example: "null Probleme = zero problems", speak: "null" },
-      { de: "eins", en: "1", extra: "one", example: "eins, zwei, drei!", speak: "eins" },
-      { de: "zwei", en: "2", extra: "two", example: "zwei Kaffee bitte", speak: "zwei" },
-      { de: "drei", en: "3", extra: "three", example: "drei Uhr = three o'clock", speak: "drei" },
-      { de: "vier", en: "4", extra: "four", example: "vier Jahreszeiten", speak: "vier" },
-      { de: "fünf", en: "5", extra: "five", example: "fünf Euro", speak: "fünf" },
-      { de: "sechs", en: "6", extra: "six", example: "sechs Tage", speak: "sechs" },
-      { de: "sieben", en: "7", extra: "seven", example: "sieben Tage in der Woche", speak: "sieben" },
-      { de: "acht", en: "8", extra: "eight", example: "acht Uhr morgens", speak: "acht" },
-      { de: "neun", en: "9", extra: "nine", example: "neun Monate", speak: "neun" },
-      { de: "zehn", en: "10", extra: "ten", example: "zehn Minuten", speak: "zehn" },
-      { de: "zwanzig", en: "20", extra: "twenty", example: "zwanzig Euro", speak: "zwanzig" },
-      { de: "dreißig", en: "30", extra: "thirty", example: "dreißig Grad", speak: "dreißig" },
-      { de: "hundert", en: "100", extra: "hundred", example: "hundert Prozent", speak: "hundert" },
-      { de: "einundzwanzig", en: "21", extra: "one-and-twenty (note the order!)", example: "twenty-one said as 'one-and-twenty'", speak: "einundzwanzig" },
-      { de: "tausend", en: "1000", extra: "thousand", example: "tausend Dank!", speak: "tausend" },
+    id:"numbers", title:"Numbers 0–1000", emoji:"🔢", level:"Foundation", color:"#ff6b6b", xp:35,
+    desc:"German numbers follow logical patterns. Key trick: 21 = einundzwanzig (one-and-twenty — unit first!).",
+    items:[
+      { de:"null — eins — zwei — drei", en:"0 — 1 — 2 — 3", extra:"eins alone; ein/eine before nouns", example:"eins, zwei, drei — los! (ready, set, go!)", speak:"eins, zwei, drei, los", speakSlow:"null, eins, zwei, drei" },
+      { de:"vier — fünf — sechs", en:"4 — 5 — 6", extra:"fünf has umlaut ü — pronounce it!", example:"Ich habe fünf Euro.", speak:"Ich habe fünf Euro", speakSlow:"vier, fünf, sechs" },
+      { de:"sieben — acht — neun — zehn", en:"7 — 8 — 9 — 10", extra:"acht is very short — just one syllable", example:"Der Zug kommt um acht Uhr.", speak:"Der Zug kommt um acht Uhr", speakSlow:"sieben, acht, neun, zehn" },
+      { de:"elf — zwölf", en:"11 — 12", extra:"Completely irregular — must memorise!", example:"Es ist elf Uhr. (It's eleven o'clock.)", speak:"Es ist elf Uhr", speakSlow:"elf, zwölf" },
+      { de:"dreizehn bis neunzehn", en:"13 to 19 (add -zehn)", extra:"zehn=ten · dreizehn=three-ten etc.", example:"Sie ist dreizehn Jahre alt.", speak:"Sie ist dreizehn Jahre alt", speakSlow:"dreizehn, vierzehn, fünfzehn, sechzehn" },
+      { de:"zwanzig — dreißig — vierzig", en:"20 — 30 — 40", extra:"dreißig is irregular (NOT zweizig!)", example:"Er ist dreißig Jahre alt.", speak:"Er ist dreißig Jahre alt", speakSlow:"zwanzig, dreißig, vierzig, fünfzig" },
+      { de:"⚠️ einundzwanzig = 21", en:"Unit FIRST then decade — reversed from English!", extra:"siebenundzwanzig = 7-and-20 = 27", example:"dreiunddreißig=33 · siebenundvierzig=47", speak:"einundzwanzig, siebenundzwanzig, dreiunddreißig", speakSlow:"einundzwanzig" },
+      { de:"hundert — tausend", en:"100 — 1000", extra:"zweihundert=200 · dreitausend=3000", example:"tausend Dank! (a thousand thanks!)", speak:"tausend Dank", speakSlow:"hundert, tausend" },
     ]
   },
 ];
 
+// ─── LESSONS ──────────────────────────────────────────────────────────────────
 const LESSONS = [
   {
-    id: "greetings", title: "Greetings & Introductions", emoji: "👋", level: "A1",
-    color: "#06b6d4", xp: 50,
-    description: "How to say hello, goodbye, and introduce yourself.",
-    items: [
-      { de: "Hallo!", en: "Hello!", extra: "Casual, everyday greeting", example: "Hallo! Wie geht es dir?", speak: "Hallo! Wie geht es dir?" },
-      { de: "Guten Morgen", en: "Good Morning", extra: "Used until about noon", example: "Guten Morgen! Schlafen Sie gut?", speak: "Guten Morgen" },
-      { de: "Guten Tag", en: "Good Day", extra: "Polite daytime greeting", example: "Guten Tag, Herr Müller.", speak: "Guten Tag" },
-      { de: "Guten Abend", en: "Good Evening", extra: "Used after about 6pm", example: "Guten Abend, alle zusammen!", speak: "Guten Abend" },
-      { de: "Auf Wiedersehen", en: "Goodbye (formal)", extra: "Literally 'until we see again'", example: "Auf Wiedersehen! Bis morgen.", speak: "Auf Wiedersehen" },
-      { de: "Tschüss!", en: "Bye! (casual)", extra: "Very common informal goodbye", example: "Tschüss! Bis später.", speak: "Tschüss" },
-      { de: "Wie heißen Sie?", en: "What is your name? (formal)", extra: "heißen = to be called", example: "Wie heißen Sie? — Ich heiße Anna.", speak: "Wie heißen Sie?" },
-      { de: "Ich heiße...", en: "My name is...", extra: "Literally 'I am called...'", example: "Ich heiße Deric. Und Sie?", speak: "Ich heiße Deric" },
-      { de: "Woher kommen Sie?", en: "Where are you from?", extra: "kommen = to come", example: "Woher kommen Sie? — Aus Kenya.", speak: "Woher kommen Sie?" },
-      { de: "Ich komme aus...", en: "I come from...", extra: "aus = from (a country)", example: "Ich komme aus Kenia.", speak: "Ich komme aus Kenia" },
-      { de: "Wie geht es Ihnen?", en: "How are you? (formal)", extra: "Very common polite question", example: "Wie geht es Ihnen? — Danke, gut.", speak: "Wie geht es Ihnen?" },
-      { de: "Mir geht es gut.", en: "I am well.", extra: "Standard positive response", example: "Mir geht es gut, danke!", speak: "Mir geht es gut, danke" },
+    id:"greetings", title:"Greetings & Introductions", emoji:"👋", level:"A1", color:"#06b6d4", xp:50,
+    desc:"Hello, goodbye, and how to introduce yourself. Formal vs informal.",
+    items:[
+      { de:"Hallo!", en:"Hello! (casual)", extra:"Everyday — friends, colleagues, shops", example:"Hallo! Wie geht es dir?", speak:"Hallo! Wie geht es dir?", speakSlow:"Hallo" },
+      { de:"Guten Morgen", en:"Good Morning", extra:"Used until about noon", example:"Guten Morgen! Gut geschlafen?", speak:"Guten Morgen! Gut geschlafen?", speakSlow:"Guten Morgen" },
+      { de:"Guten Tag", en:"Good Day (formal)", extra:"Polite daytime — strangers, offices", example:"Guten Tag, Herr Müller!", speak:"Guten Tag, Herr Müller!", speakSlow:"Guten Tag" },
+      { de:"Guten Abend", en:"Good Evening", extra:"After about 6pm", example:"Guten Abend! Willkommen.", speak:"Guten Abend! Willkommen.", speakSlow:"Guten Abend" },
+      { de:"Auf Wiedersehen", en:"Goodbye (formal)", extra:"Literally: until we see each other again", example:"Auf Wiedersehen! Bis morgen.", speak:"Auf Wiedersehen! Bis morgen.", speakSlow:"Auf Wiedersehen" },
+      { de:"Tschüss!", en:"Bye! (casual)", extra:"Most common informal goodbye in Germany", example:"Tschüss! Bis später!", speak:"Tschüss! Bis später!", speakSlow:"Tschüss" },
+      { de:"Wie heißen Sie? / Wie heißt du?", en:"What's your name? (formal / informal)", extra:"heißen = to be called. Sie=formal, du=casual", example:"Wie heißen Sie? — Ich heiße Anna.", speak:"Wie heißen Sie? Ich heiße Anna.", speakSlow:"Wie heißen Sie?" },
+      { de:"Ich heiße...", en:"My name is... (literally: I am called...)", extra:"Always use heiße — never 'Mein Name ist' in speech", example:"Ich heiße Deric. Und Sie?", speak:"Ich heiße Deric. Und Sie?", speakSlow:"Ich heiße" },
+      { de:"Woher kommen Sie?", en:"Where are you from? (formal)", extra:"kommen = to come. aus = from (a country)", example:"Woher kommen Sie? — Ich komme aus Kenia.", speak:"Woher kommen Sie? Ich komme aus Kenia.", speakSlow:"Woher kommen Sie?" },
+      { de:"Wie geht es Ihnen? / Wie geht es dir?", en:"How are you? (formal / informal)", extra:"Ihnen = formal dative you. dir = informal", example:"Wie geht es Ihnen? — Danke, gut!", speak:"Wie geht es Ihnen? Danke, gut!", speakSlow:"Wie geht es Ihnen?" },
+      { de:"Mir geht es gut / nicht so gut / sehr gut", en:"I am well / not so well / very well", extra:"Mir = to me (dative case)", example:"Mir geht es sehr gut, danke!", speak:"Mir geht es sehr gut, danke!", speakSlow:"Mir geht es gut" },
+      { de:"Freut mich! / Angenehm!", en:"Nice to meet you! / Pleasure!", extra:"Both used when meeting someone new", example:"Ich heiße Thomas. — Freut mich!", speak:"Freut mich! Ich heiße Thomas.", speakSlow:"Freut mich" },
     ]
   },
   {
-    id: "pronouns", title: "Pronouns & To Be (sein)", emoji: "👤", level: "A1",
-    color: "#ec4899", xp: 60,
-    description: "I, you, he, she... and the verb sein (to be) — the most important verb.",
-    items: [
-      { de: "ich", en: "I", extra: "Always lowercase unless starting sentence", example: "Ich bin Deric.", speak: "Ich bin Deric" },
-      { de: "du", en: "you (singular, informal)", extra: "Use with friends, family, kids", example: "Du bist nett.", speak: "Du bist nett" },
-      { de: "er", en: "he", extra: "masculine people/objects", example: "Er ist groß.", speak: "Er ist groß" },
-      { de: "sie", en: "she", extra: "feminine people/objects", example: "Sie ist klug.", speak: "Sie ist klug" },
-      { de: "es", en: "it", extra: "neuter nouns", example: "Es ist schön.", speak: "Es ist schön" },
-      { de: "wir", en: "we", extra: "group including yourself", example: "Wir sind Freunde.", speak: "Wir sind Freunde" },
-      { de: "ihr", en: "you (plural, informal)", extra: "talking to multiple friends", example: "Ihr seid toll!", speak: "Ihr seid toll" },
-      { de: "sie / Sie", en: "they / You (formal)", extra: "Sie (capital) = formal you", example: "Sie sind Lehrer. / Sie sind höflich.", speak: "Sie sind Lehrer" },
-      { de: "ich bin", en: "I am", extra: "sein conjugation", example: "Ich bin Schüler.", speak: "Ich bin Schüler" },
-      { de: "du bist", en: "you are", extra: "sein conjugation", example: "Du bist mein Freund.", speak: "Du bist mein Freund" },
-      { de: "er/sie/es ist", en: "he/she/it is", extra: "sein conjugation", example: "Er ist müde.", speak: "Er ist müde" },
-      { de: "wir sind", en: "we are", extra: "sein conjugation", example: "Wir sind in Berlin.", speak: "Wir sind in Berlin" },
+    id:"pronouns", title:"Pronouns & Verb sein (to be)", emoji:"👤", level:"A1", color:"#ec4899", xp:60,
+    desc:"I, you, he, she, we... and the verb sein (to be). The single most important verb in German.",
+    items:[
+      { de:"ich / du / er / sie / es", en:"I / you / he / she / it", extra:"er/sie/es match grammatical gender of noun!", example:"Ich bin Deric. Du bist nett. Er ist groß.", speak:"Ich bin Deric. Du bist nett. Er ist groß.", speakSlow:"ich, du, er, sie, es" },
+      { de:"wir / ihr / sie / Sie", en:"we / you-all / they / You (formal)", extra:"Sie (capital S) = formal — same as they!", example:"Wir sind Freunde. Ihr seid toll. Sie sind nett.", speak:"Wir sind Freunde. Ihr seid toll. Sie sind nett.", speakSlow:"wir, ihr, sie, Sie" },
+      { de:"ich bin", en:"I am", extra:"sein conjugation — most irregular verb!", example:"Ich bin Student. Ich bin aus Kenia.", speak:"Ich bin Student. Ich bin aus Kenia.", speakSlow:"ich bin" },
+      { de:"du bist", en:"you are (informal)", extra:"Use with friends, family, children", example:"Du bist mein bester Freund.", speak:"Du bist mein bester Freund.", speakSlow:"du bist" },
+      { de:"er ist / sie ist / es ist", en:"he is / she is / it is", extra:"All three share the same form: ist", example:"Er ist müde. Sie ist glücklich. Es ist kalt.", speak:"Er ist müde. Sie ist glücklich. Es ist kalt.", speakSlow:"er ist, sie ist, es ist" },
+      { de:"wir sind / ihr seid / sie sind", en:"we are / you all are / they are", extra:"Complete sein table — memorise all forms!", example:"Wir sind in Berlin. Ihr seid laut. Sie sind nett.", speak:"Wir sind in Berlin. Ihr seid laut. Sie sind nett.", speakSlow:"wir sind, ihr seid, sie sind" },
+      { de:"Das ist... / Das sind...", en:"This is... / These are...", extra:"Das used for all genders when pointing", example:"Das ist mein Freund Max. Das sind meine Eltern.", speak:"Das ist mein Freund Max. Das sind meine Eltern.", speakSlow:"Das ist, Das sind" },
+      { de:"Ich bin nicht...", en:"I am not...", extra:"nicht negates verbs and adjectives", example:"Ich bin nicht müde. Ich bin nicht allein.", speak:"Ich bin nicht müde. Ich bin nicht allein.", speakSlow:"Ich bin nicht" },
     ]
   },
   {
-    id: "family", title: "Family & People", emoji: "👨‍👩‍👧", level: "A1",
-    color: "#a78bfa", xp: 55,
-    description: "Talk about your family. Note: every noun has a gender!",
-    items: [
-      { de: "die Mutter", en: "Mother", extra: "feminine (die)", example: "Meine Mutter heißt Maria.", speak: "die Mutter" },
-      { de: "der Vater", en: "Father", extra: "masculine (der)", example: "Mein Vater heißt Peter.", speak: "der Vater" },
-      { de: "die Schwester", en: "Sister", extra: "feminine (die)", example: "Meine Schwester ist jung.", speak: "die Schwester" },
-      { de: "der Bruder", en: "Brother", extra: "masculine (der)", example: "Mein Bruder spielt Fußball.", speak: "der Bruder" },
-      { de: "die Eltern", en: "Parents", extra: "always plural", example: "Meine Eltern wohnen in Nairobi.", speak: "die Eltern" },
-      { de: "die Großmutter", en: "Grandmother", extra: "feminine (die)", example: "Meine Großmutter ist 70 Jahre alt.", speak: "die Großmutter" },
-      { de: "der Großvater", en: "Grandfather", extra: "masculine (der)", example: "Mein Großvater erzählt Geschichten.", speak: "der Großvater" },
-      { de: "das Kind", en: "Child", extra: "neuter (das)", example: "Das Kind lacht laut.", speak: "das Kind" },
-      { de: "der Sohn", en: "Son", extra: "masculine (der)", example: "Mein Sohn ist drei Jahre alt.", speak: "der Sohn" },
-      { de: "die Tochter", en: "Daughter", extra: "feminine (die)", example: "Meine Tochter lernt Deutsch.", speak: "die Tochter" },
-      { de: "mein / meine", en: "my (masc+neuter / fem)", extra: "Possessive — changes with gender", example: "mein Vater, meine Mutter", speak: "mein Vater, meine Mutter" },
-      { de: "Ich habe...", en: "I have...", extra: "haben = to have", example: "Ich habe zwei Brüder.", speak: "Ich habe zwei Brüder" },
+    id:"verbs", title:"Core Verbs & Conjugation", emoji:"⚡", level:"A1", color:"#84cc16", xp:70,
+    desc:"The most essential German verbs. Golden rule: the VERB is always in position 2 in a sentence.",
+    items:[
+      { de:"haben (to have)", en:"ich habe · du hast · er hat · wir haben", extra:"2nd most important verb after sein", example:"Ich habe Hunger. Hast du Zeit?", speak:"Ich habe Hunger. Hast du Zeit?", speakSlow:"haben, ich habe, du hast, er hat" },
+      { de:"machen (to do / make)", en:"ich mache · du machst · er macht", extra:"Regular verb — perfect pattern to memorise", example:"Was machst du? Ich mache Hausaufgaben.", speak:"Was machst du? Ich mache Hausaufgaben.", speakSlow:"machen, ich mache, du machst" },
+      { de:"gehen (to go / walk)", en:"ich gehe · du gehst · er geht", extra:"Also means: to be going (in progress)", example:"Ich gehe in die Schule. Wohin gehst du?", speak:"Ich gehe in die Schule. Wohin gehst du?", speakSlow:"gehen, ich gehe, du gehst" },
+      { de:"kommen (to come)", en:"ich komme · du kommst · er kommt", extra:"kommen aus = to come from a place", example:"Ich komme aus Kenia. Woher kommst du?", speak:"Ich komme aus Kenia. Woher kommst du?", speakSlow:"kommen, ich komme, du kommst" },
+      { de:"sprechen (to speak)", en:"ich spreche · du sprichst · er spricht", extra:"⚠️ Vowel change e→i for du and er!", example:"Ich spreche Deutsch. Sprichst du Englisch?", speak:"Ich spreche Deutsch. Sprichst du Englisch?", speakSlow:"sprechen, ich spreche, du sprichst" },
+      { de:"essen (to eat)", en:"ich esse · du isst · er isst", extra:"⚠️ Vowel change e→i. du and er share same form!", example:"Was isst du gern? Ich esse gern Pizza.", speak:"Was isst du gern? Ich esse gern Pizza.", speakSlow:"essen, ich esse, du isst" },
+      { de:"trinken (to drink)", en:"ich trinke · du trinkst · er trinkt", extra:"Regular verb pattern", example:"Ich trinke Kaffee. Was trinkst du?", speak:"Ich trinke Kaffee. Was trinkst du?", speakSlow:"trinken, ich trinke, du trinkst" },
+      { de:"wohnen (to live / reside)", en:"ich wohne · du wohnst · er wohnt", extra:"Where you live (use wohnen, not sein)", example:"Ich wohne in Nairobi. Wo wohnst du?", speak:"Ich wohne in Nairobi. Wo wohnst du?", speakSlow:"wohnen, ich wohne, du wohnst" },
+      { de:"lernen (to learn)", en:"ich lerne · du lernst · er lernt", extra:"That's exactly what you're doing!", example:"Ich lerne Deutsch. Lernst du auch?", speak:"Ich lerne Deutsch. Lernst du auch?", speakSlow:"lernen, ich lerne, du lernst" },
+      { de:"schlafen (to sleep)", en:"ich schlafe · du schläfst · er schläft", extra:"⚠️ Vowel change a→ä for du and er!", example:"Ich schlafe gut. Schläfst du genug?", speak:"Ich schlafe gut. Schläfst du genug?", speakSlow:"schlafen, ich schlafe, du schläfst" },
     ]
   },
   {
-    id: "verbs_core", title: "Core Verbs & Conjugation", emoji: "⚡", level: "A1",
-    color: "#84cc16", xp: 70,
-    description: "The most important verbs — and how to conjugate them for every pronoun.",
-    items: [
-      { de: "haben (to have)", en: "ich habe / du hast / er hat", extra: "Most essential verb after sein", example: "Ich habe Hunger. Du hast Zeit.", speak: "Ich habe Hunger" },
-      { de: "sprechen (to speak)", en: "ich spreche / du sprichst / er spricht", extra: "Note the vowel change: e→i", example: "Ich spreche Deutsch.", speak: "Ich spreche Deutsch" },
-      { de: "essen (to eat)", en: "ich esse / du isst / er isst", extra: "Vowel change: e→i", example: "Wir essen zusammen.", speak: "Wir essen zusammen" },
-      { de: "trinken (to drink)", en: "ich trinke / du trinkst / er trinkt", extra: "Regular verb pattern", example: "Er trinkt Kaffee.", speak: "Er trinkt Kaffee" },
-      { de: "gehen (to go)", en: "ich gehe / du gehst / er geht", extra: "Also means 'to walk'", example: "Wir gehen in die Schule.", speak: "Wir gehen in die Schule" },
-      { de: "kommen (to come)", en: "ich komme / du kommst / er kommt", extra: "Regular pattern", example: "Sie kommt aus Berlin.", speak: "Sie kommt aus Berlin" },
-      { de: "machen (to do/make)", en: "ich mache / du machst / er macht", extra: "Very common verb", example: "Was machst du?", speak: "Was machst du?" },
-      { de: "wohnen (to live/reside)", en: "ich wohne / du wohnst / er wohnt", extra: "Where you live (not sein)", example: "Ich wohne in Nairobi.", speak: "Ich wohne in Nairobi" },
-      { de: "lernen (to learn)", en: "ich lerne / du lernst / er lernt", extra: "Perfect for your journey!", example: "Ich lerne Deutsch.", speak: "Ich lerne Deutsch" },
-      { de: "arbeiten (to work)", en: "ich arbeite / du arbeitest / er arbeitet", extra: "Extra -e- before -st/-t endings", example: "Er arbeitet viel.", speak: "Er arbeitet viel" },
-      { de: "schlafen (to sleep)", en: "ich schlafe / du schläfst / er schläft", extra: "Vowel change: a→ä", example: "Das Baby schläft gut.", speak: "Das Baby schläft gut" },
-      { de: "lesen (to read)", en: "ich lese / du liest / er liest", extra: "Vowel change: e→ie", example: "Ich lese gern Bücher.", speak: "Ich lese gern Bücher" },
+    id:"sentences", title:"Sentence Structure", emoji:"🏗️", level:"A1", color:"#f97316", xp:65,
+    desc:"German word order. The verb ALWAYS stays in position 2 — this is the golden rule of German grammar.",
+    items:[
+      { de:"THE GOLDEN RULE: Verb = Position 2", en:"Always. No matter what comes first.", extra:"Subject · VERB · rest... or Time · VERB · Subject · rest", example:"Ich lerne Deutsch. / Heute lerne ich Deutsch. Both correct!", speak:"Ich lerne Deutsch. Heute lerne ich Deutsch.", speakSlow:"Ich lerne Deutsch" },
+      { de:"Ich lerne Deutsch.", en:"I am learning German.", extra:"Standard S-V-O order", example:"Subject=ich · Verb=lerne · Object=Deutsch", speak:"Ich lerne jeden Tag Deutsch.", speakSlow:"Ich lerne Deutsch" },
+      { de:"Heute lerne ich Deutsch.", en:"Today I am learning German.", extra:"Time word first → verb still 2nd → subject moves after verb!", example:"Heute [VERB] [SUBJECT] [REST] — verb never moves!", speak:"Heute lerne ich Deutsch.", speakSlow:"Heute lerne ich" },
+      { de:"nicht (negation)", en:"not — goes after verb, before adjective", extra:"Ich bin nicht müde. / Das ist nicht gut.", example:"Ich spreche nicht Spanisch. Ich bin nicht krank.", speak:"Ich spreche nicht Spanisch. Ich bin nicht krank.", speakSlow:"nicht" },
+      { de:"W-Fragen: Wo / Was / Wer / Wie / Warum / Wann", en:"Where / What / Who / How / Why / When", extra:"Question word always first, then verb second", example:"Wo wohnst du? Was machst du? Warum lernst du Deutsch?", speak:"Wo wohnst du? Was machst du? Warum lernst du Deutsch?", speakSlow:"Wo, Was, Wer, Wie, Warum, Wann" },
+      { de:"Ja-Nein Fragen: Verb first!", en:"Yes-No questions start with the verb", extra:"Completely reverse the word order!", example:"Sprichst du Deutsch? Bist du müde? Hast du Zeit?", speak:"Sprichst du Deutsch? Bist du müde? Hast du Zeit?", speakSlow:"Sprichst du Deutsch?" },
+      { de:"Ich verstehe nicht. / Können Sie das wiederholen?", en:"I don't understand. / Can you repeat that?", extra:"Essential survival phrases for learners!", example:"Langsamer bitte! = Slower please!", speak:"Ich verstehe nicht. Können Sie das bitte wiederholen?", speakSlow:"Ich verstehe nicht" },
+      { de:"Bitte / Danke sehr / Gern geschehen / Entschuldigung", en:"Please / Thank you / You're welcome / Excuse me", extra:"Core politeness — always use these!", example:"Danke sehr! — Gern geschehen! Kein Problem!", speak:"Danke sehr! Gern geschehen! Kein Problem!", speakSlow:"Bitte, Danke, Gern geschehen" },
     ]
   },
   {
-    id: "sentences", title: "Building First Sentences", emoji: "🏗️", level: "A1",
-    color: "#f97316", xp: 65,
-    description: "German sentence structure — Subject + Verb + Object. The verb is ALWAYS second.",
-    items: [
-      { de: "Ich lerne Deutsch.", en: "I am learning German.", extra: "S-V-O: verb is 2nd position", example: "Standard sentence structure", speak: "Ich lerne Deutsch" },
-      { de: "Er spielt Fußball.", en: "He plays football.", extra: "Simple S-V-O sentence", example: "Verb position rule: always 2nd", speak: "Er spielt Fußball" },
-      { de: "Wir wohnen in Berlin.", en: "We live in Berlin.", extra: "Place comes at the end", example: "Wir wohnen in Berlin.", speak: "Wir wohnen in Berlin" },
-      { de: "Heute lerne ich.", en: "Today I am learning.", extra: "When time-word is first, verb still 2nd — so subject moves after verb!", example: "Heute [verb] [subject] [rest]", speak: "Heute lerne ich Deutsch" },
-      { de: "nicht", en: "not (negation)", extra: "Goes after verb, or before adjective", example: "Ich bin nicht müde. = I am not tired.", speak: "Ich bin nicht müde" },
-      { de: "Wo ist...?", en: "Where is...?", extra: "Question word first, verb second", example: "Wo ist der Bahnhof?", speak: "Wo ist der Bahnhof?" },
-      { de: "Was ist das?", en: "What is that?", extra: "Common question", example: "Was ist das? — Das ist ein Buch.", speak: "Was ist das?" },
-      { de: "Wie viel kostet das?", en: "How much does that cost?", extra: "Useful everyday phrase", example: "Wie viel kostet das Brot?", speak: "Wie viel kostet das Brot?" },
-      { de: "Können Sie das wiederholen?", en: "Can you repeat that?", extra: "Very useful for learners!", example: "Langsamer bitte! = Slower please!", speak: "Können Sie das wiederholen?" },
-      { de: "Ich verstehe nicht.", en: "I don't understand.", extra: "Essential learner phrase", example: "Ich verstehe nicht. Bitte langsamer.", speak: "Ich verstehe nicht" },
-      { de: "Ja / Nein / Vielleicht", en: "Yes / No / Maybe", extra: "Basic responses", example: "Ja! Nein, danke. Vielleicht morgen.", speak: "Ja, Nein, Vielleicht" },
-      { de: "Bitte / Danke / Gern geschehen", en: "Please / Thank you / You're welcome", extra: "Core politeness words", example: "Danke! — Gern geschehen.", speak: "Bitte, Danke, Gern geschehen" },
+    id:"family", title:"Family & Relationships", emoji:"👨‍👩‍👧", level:"A1", color:"#a78bfa", xp:55,
+    desc:"Family vocabulary. Pay attention to genders — and how plurals change!",
+    items:[
+      { de:"die Mutter / der Vater", en:"Mother / Father", extra:"die=fem · der=masc — classic pairing", example:"Meine Mutter heißt Maria. Mein Vater heißt Peter.", speak:"Meine Mutter heißt Maria. Mein Vater heißt Peter.", speakSlow:"die Mutter, der Vater" },
+      { de:"die Schwester / der Bruder", en:"Sister / Brother", extra:"Learn both together as a pair", example:"Ich habe eine Schwester und zwei Brüder.", speak:"Ich habe eine Schwester und zwei Brüder.", speakSlow:"die Schwester, der Bruder" },
+      { de:"die Eltern (always plural)", en:"Parents — no singular form exists!", extra:"Elternteil = one parent (rare)", example:"Meine Eltern wohnen in Nairobi.", speak:"Meine Eltern wohnen in Nairobi.", speakSlow:"die Eltern" },
+      { de:"die Großmutter / der Großvater", en:"Grandmother / Grandfather", extra:"Informal: Oma / Opa (very common!)", example:"Meine Oma ist fünfundsiebzig Jahre alt.", speak:"Meine Oma ist fünfundsiebzig Jahre alt.", speakSlow:"die Großmutter, der Großvater, Oma, Opa" },
+      { de:"das Kind / die Kinder", en:"Child / Children (neuter — das)", extra:"Plural: die Kinder (changes to die!)", example:"Das Kind spielt im Garten.", speak:"Das Kind spielt im Garten.", speakSlow:"das Kind, die Kinder" },
+      { de:"der Sohn / die Tochter", en:"Son / Daughter", extra:"der=masc · die=fem — note gender change!", example:"Mein Sohn heißt Kevin. Meine Tochter heißt Amina.", speak:"Mein Sohn heißt Kevin. Meine Tochter heißt Amina.", speakSlow:"der Sohn, die Tochter" },
+      { de:"Ich habe... Brüder/Schwestern", en:"I have... brothers/sisters", extra:"haben = to have — use for family", example:"Ich habe zwei Brüder und eine Schwester.", speak:"Ich habe zwei Brüder und eine Schwester.", speakSlow:"Ich habe" },
     ]
   },
   {
-    id: "food", title: "Food & Eating Out", emoji: "🍕", level: "A2",
-    color: "#f59e0b", xp: 70,
-    description: "Order food, talk about what you like, understand a German menu.",
-    items: [
-      { de: "das Brot", en: "Bread", extra: "Germany has 300+ bread types!", example: "Deutsches Brot ist weltberühmt.", speak: "das Brot" },
-      { de: "die Wurst", en: "Sausage", extra: "A German staple", example: "Bratwurst, Currywurst, Weißwurst!", speak: "die Wurst" },
-      { de: "das Wasser", en: "Water", extra: "Still=still, sparkling=mit Gas", example: "Ein Wasser bitte — mit oder ohne Gas?", speak: "Ein Wasser bitte" },
-      { de: "der Kaffee", en: "Coffee", extra: "Germans love their Kaffee!", example: "Einen Kaffee, bitte.", speak: "Einen Kaffee bitte" },
-      { de: "die Rechnung", en: "The bill", extra: "Ask for this in restaurants", example: "Die Rechnung, bitte!", speak: "Die Rechnung, bitte" },
-      { de: "Ich möchte...", en: "I would like...", extra: "Polite way to order", example: "Ich möchte einen Tee, bitte.", speak: "Ich möchte einen Tee bitte" },
-      { de: "Ich mag...", en: "I like...", extra: "For preferences", example: "Ich mag Schokolade sehr gern.", speak: "Ich mag Schokolade" },
-      { de: "Ich esse kein Fleisch.", en: "I don't eat meat.", extra: "kein = not a / no", example: "Haben Sie vegetarische Gerichte?", speak: "Ich esse kein Fleisch" },
-      { de: "lecker / nicht lecker", en: "delicious / not tasty", extra: "Key reaction words!", example: "Das schmeckt lecker!", speak: "Das schmeckt lecker" },
-      { de: "der Tisch", en: "Table", extra: "masculine (der)", example: "Haben Sie einen Tisch für zwei?", speak: "Haben Sie einen Tisch für zwei?" },
-      { de: "das Menü", en: "Menu / Set meal", extra: "die Speisekarte = menu (card)", example: "Die Speisekarte, bitte.", speak: "Die Speisekarte bitte" },
-      { de: "zum Wohl! / Prost!", en: "Cheers!", extra: "zum Wohl = to health, Prost = cheers", example: "Prost! Auf Ihre Gesundheit!", speak: "Prost! Zum Wohl!" },
+    id:"food", title:"Food & Eating Out", emoji:"🍽️", level:"A2", color:"#f59e0b", xp:70,
+    desc:"Order food, read menus, express what you like and any dietary needs.",
+    items:[
+      { de:"Ich möchte...", en:"I would like... (polite order)", extra:"Always use möchte — never 'ich will' (rude!)", example:"Ich möchte einen Kaffee, bitte.", speak:"Ich möchte einen Kaffee, bitte.", speakSlow:"Ich möchte" },
+      { de:"Haben Sie...?", en:"Do you have...?", extra:"Asking if something is available", example:"Haben Sie vegetarische Gerichte?", speak:"Haben Sie vegetarische Gerichte?", speakSlow:"Haben Sie?" },
+      { de:"Die Rechnung, bitte!", en:"The bill, please!", extra:"Most important restaurant phrase!", example:"Entschuldigung! Die Rechnung bitte!", speak:"Entschuldigung! Die Rechnung bitte!", speakSlow:"Die Rechnung, bitte" },
+      { de:"Das schmeckt lecker! / eklig!", en:"That tastes delicious! / disgusting!", extra:"schmecken = to taste", example:"Mmm, das schmeckt wirklich sehr lecker!", speak:"Das schmeckt wirklich sehr lecker!", speakSlow:"lecker, eklig" },
+      { de:"mit / ohne", en:"with / without", extra:"Essential for customising orders", example:"Einen Kaffee mit Milch, ohne Zucker, bitte.", speak:"Einen Kaffee mit Milch, ohne Zucker, bitte.", speakSlow:"mit, ohne" },
+      { de:"Ich esse kein Fleisch. / Ich bin Vegetarier.", en:"I don't eat meat. / I'm vegetarian.", extra:"kein = no/not a before nouns", example:"Haben Sie etwas ohne Fleisch?", speak:"Ich esse kein Fleisch. Haben Sie etwas ohne Fleisch?", speakSlow:"Ich esse kein Fleisch" },
+      { de:"Ich bin allergisch gegen Nüsse.", en:"I am allergic to nuts.", extra:"gegen = against/to (for allergies)", example:"Vorsicht! Ich bin allergisch gegen Erdnüsse.", speak:"Ich bin allergisch gegen Erdnüsse. Vorsicht!", speakSlow:"Ich bin allergisch gegen" },
+      { de:"Prost! / Zum Wohl!", en:"Cheers! / To your health!", extra:"Both common — Prost more casual", example:"Prost! Auf gute Freundschaft!", speak:"Prost! Auf gute Freundschaft!", speakSlow:"Prost! Zum Wohl!" },
     ]
   },
   {
-    id: "travel", title: "Travel & Directions", emoji: "✈️", level: "A2",
-    color: "#06b6d4", xp: 75,
-    description: "Navigate Germany — transport, directions, hotels and airports.",
-    items: [
-      { de: "der Bahnhof", en: "Train Station", extra: "Bahn=train, Hof=yard/court", example: "Wo ist der Hauptbahnhof?", speak: "Wo ist der Hauptbahnhof?" },
-      { de: "links / rechts", en: "Left / Right", extra: "Essential navigation words", example: "Biegen Sie links ab! = Turn left!", speak: "Biegen Sie links ab" },
-      { de: "geradeaus", en: "Straight ahead", extra: "gerade=straight, aus=out/ahead", example: "Gehen Sie geradeaus!", speak: "Gehen Sie geradeaus" },
-      { de: "Wie komme ich zu...?", en: "How do I get to...?", extra: "kommen zu = to get to", example: "Wie komme ich zum Bahnhof?", speak: "Wie komme ich zum Bahnhof?" },
-      { de: "das Flugzeug", en: "Airplane", extra: "Flug=flight, Zeug=thing/gear", example: "Das Flugzeug landet um 10 Uhr.", speak: "das Flugzeug" },
-      { de: "der Zug", en: "Train", extra: "Germany has excellent trains!", example: "Der Zug fährt nach Hamburg.", speak: "der Zug fährt nach Hamburg" },
-      { de: "das Hotel", en: "Hotel", extra: "Same word, different pronunciation", example: "Ich habe ein Zimmer reserviert.", speak: "Ich habe ein Zimmer reserviert" },
-      { de: "die Haltestelle", en: "Bus/tram stop", extra: "halten=to stop", example: "Wo ist die nächste Haltestelle?", speak: "Wo ist die nächste Haltestelle?" },
-      { de: "Einbahnstraße", en: "One-way street", extra: "ein=one, Bahn=road, Straße=street", example: "Achtung! Einbahnstraße!", speak: "Einbahnstraße" },
-      { de: "Entschuldigung! Wo ist...?", en: "Excuse me! Where is...?", extra: "Always start with Entschuldigung!", example: "Entschuldigung! Wo ist die Toilette?", speak: "Entschuldigung, wo ist die Toilette?" },
-      { de: "nah / weit", en: "near / far", extra: "Useful distance words", example: "Ist es weit? — Nein, es ist nah.", speak: "Ist es weit?" },
-      { de: "der Fahrplan", en: "Timetable / Schedule", extra: "fahren=to drive, Plan=plan", example: "Gibt es einen Fahrplan?", speak: "Gibt es einen Fahrplan?" },
+    id:"time", title:"Time, Days & Dates", emoji:"🕐", level:"A2", color:"#06b6d4", xp:60,
+    desc:"Tell the time, say days and months. Warning: German time is different — halb drei = 2:30 not 3:30!",
+    items:[
+      { de:"Wie spät ist es?", en:"What time is it? (literally: how late is it?)", extra:"wie spät = how late — always this phrase", example:"Wie spät ist es? — Es ist drei Uhr.", speak:"Wie spät ist es? Es ist drei Uhr.", speakSlow:"Wie spät ist es?" },
+      { de:"Es ist ... Uhr", en:"It is ... o'clock", extra:"Uhr comes AFTER the number", example:"Es ist acht Uhr. Es ist zwölf Uhr.", speak:"Es ist acht Uhr. Es ist zwölf Uhr.", speakSlow:"Es ist acht Uhr" },
+      { de:"⚠️ halb drei = 2:30!", en:"Half three = HALF past TWO — not three!", extra:"halb refers to the COMING hour. Very different from English!", example:"halb sieben = 6:30 · halb zwölf = 11:30", speak:"Halb sieben ist sechs Uhr dreißig. Nicht sieben Uhr dreißig!", speakSlow:"halb drei, halb sieben" },
+      { de:"Viertel nach / Viertel vor", en:"Quarter past / Quarter to", extra:"nach=after · vor=before", example:"Viertel nach acht = 8:15 · Viertel vor neun = 8:45", speak:"Viertel nach acht. Viertel vor neun.", speakSlow:"Viertel nach, Viertel vor" },
+      { de:"Montag Di Mi Do Freitag Sa Sonntag", en:"Monday Tue Wed Thu Friday Sat Sunday", extra:"All days are masculine (der Montag etc.)", example:"Am Montag arbeite ich. Am Sonntag schlafe ich lange.", speak:"Montag, Dienstag, Mittwoch, Donnerstag, Freitag, Samstag, Sonntag.", speakSlow:"Montag, Dienstag, Mittwoch" },
+      { de:"heute / morgen / gestern / übermorgen", en:"today / tomorrow / yesterday / day after tomorrow", extra:"übermorgen = very useful German word!", example:"Heute lerne ich. Morgen lerne ich auch!", speak:"Heute lerne ich Deutsch. Morgen auch!", speakSlow:"heute, morgen, gestern, übermorgen" },
+      { de:"um ... Uhr / am ... (Tag) / im ... (Monat)", en:"at (time) / on (day) / in (month+season)", extra:"Three different prepositions — um, am, im", example:"um acht Uhr · am Montag · im Januar · im Winter", speak:"um acht Uhr, am Montag, im Januar, im Winter.", speakSlow:"um acht Uhr, am Montag, im Januar" },
     ]
   },
   {
-    id: "adjectives", title: "Adjectives & Descriptions", emoji: "🎨", level: "B1",
-    color: "#ff6b6b", xp: 80,
-    description: "Describe people, things and places. Learn how adjectives change with gender.",
-    items: [
-      { de: "groß / klein", en: "big/tall / small/short", extra: "Opposite pair — very common", example: "Der Mann ist groß. Das Kind ist klein.", speak: "Der Mann ist groß" },
-      { de: "schön / hässlich", en: "beautiful / ugly", extra: "Opposite pair", example: "Das Wetter ist heute schön.", speak: "Das Wetter ist schön" },
-      { de: "schnell / langsam", en: "fast / slow", extra: "Opposite pair", example: "Der Zug ist sehr schnell.", speak: "Der Zug ist sehr schnell" },
-      { de: "neu / alt", en: "new / old", extra: "Opposite pair", example: "Das ist ein altes Haus.", speak: "Das ist ein altes Haus" },
-      { de: "teuer / billig", en: "expensive / cheap", extra: "Shopping essentials!", example: "Das ist zu teuer! Haben Sie etwas Billigeres?", speak: "Das ist zu teuer" },
-      { de: "müde / fit", en: "tired / energetic", extra: "How you feel", example: "Ich bin sehr müde heute.", speak: "Ich bin sehr müde" },
-      { de: "interessant / langweilig", en: "interesting / boring", extra: "Opposite pair", example: "Deutsch ist interessant, nicht langweilig!", speak: "Deutsch ist interessant" },
-      { de: "kalt / heiß / warm", en: "cold / hot / warm", extra: "Temperature trio", example: "Das Wetter ist kalt heute.", speak: "Das Wetter ist kalt" },
-      { de: "Adjective endings!", en: "Adjectives change form!", extra: "ein großer Mann, eine große Frau, ein großes Kind", example: "Learn: -er (masc), -e (fem), -es (neut)", speak: "ein großer Mann, eine große Frau" },
-      { de: "sehr / ein bisschen", en: "very / a little", extra: "Intensity words", example: "Ich bin sehr müde. Ein bisschen kalt.", speak: "Ich bin sehr müde" },
-      { de: "zu", en: "too (excessive)", extra: "zu = too much of something", example: "Das ist zu teuer! = That's too expensive!", speak: "Das ist zu teuer" },
-      { de: "wunderbar / schrecklich", en: "wonderful / terrible", extra: "Strong emotion words", example: "Das Konzert war wunderbar!", speak: "Das Konzert war wunderbar" },
+    id:"travel", title:"Travel & Directions", emoji:"✈️", level:"A2", color:"#84cc16", xp:75,
+    desc:"Get around Germany. Transport, asking directions and essential travel phrases.",
+    items:[
+      { de:"Entschuldigung! Wo ist...?", en:"Excuse me! Where is...?", extra:"Always start with Entschuldigung when approaching strangers!", example:"Entschuldigung! Wo ist der Hauptbahnhof?", speak:"Entschuldigung! Wo ist der Hauptbahnhof?", speakSlow:"Entschuldigung! Wo ist?" },
+      { de:"links / rechts / geradeaus", en:"left / right / straight ahead", extra:"The three navigation essentials", example:"Gehen Sie geradeaus, dann rechts!", speak:"Gehen Sie geradeaus, dann rechts!", speakSlow:"links, rechts, geradeaus" },
+      { de:"Wie komme ich zum/zur...?", en:"How do I get to...?", extra:"zum = to the (masc/neut) · zur = to the (fem)", example:"Wie komme ich zum Bahnhof? Zur Post?", speak:"Wie komme ich zum Bahnhof? Zur Post?", speakSlow:"Wie komme ich zum Bahnhof?" },
+      { de:"der Zug / das Flugzeug / der Bus / die U-Bahn", en:"train / airplane / bus / underground/metro", extra:"Learn genders with each!", example:"Der Zug fährt um zehn Uhr ab.", speak:"Der Zug fährt um zehn Uhr ab.", speakSlow:"der Zug, das Flugzeug, der Bus, die U-Bahn" },
+      { de:"Eine Fahrkarte nach..., bitte.", en:"A ticket to..., please.", extra:"Fahrkarte = travel ticket (Fahr=travel, Karte=card)", example:"Eine Fahrkarte nach Berlin, einfach bitte.", speak:"Eine Fahrkarte nach Berlin, einfach bitte.", speakSlow:"Eine Fahrkarte nach Berlin, bitte" },
+      { de:"einfach / hin und zurück", en:"one-way / return (round trip)", extra:"Always specify which when buying tickets!", example:"Einmal nach München, hin und zurück bitte.", speak:"Einmal nach München, hin und zurück bitte.", speakSlow:"einfach, hin und zurück" },
+      { de:"Ist hier noch frei?", en:"Is this seat free?", extra:"Use on trains, buses, restaurants", example:"Entschuldigung, ist hier noch frei?", speak:"Entschuldigung, ist hier noch frei?", speakSlow:"Ist hier noch frei?" },
     ]
   },
   {
-    id: "time", title: "Time, Days & Seasons", emoji: "🕐", level: "A2",
-    color: "#84cc16", xp: 60,
-    description: "Tell time, days of the week, months and seasons in German.",
-    items: [
-      { de: "Wie spät ist es?", en: "What time is it?", extra: "Wie spät = how late", example: "Es ist drei Uhr. = It's three o'clock.", speak: "Wie spät ist es?" },
-      { de: "Montag bis Sonntag", en: "Monday to Sunday", extra: "Mon, Die, Mit, Don, Fre, Sam, Son", example: "Am Montag arbeite ich.", speak: "Montag, Dienstag, Mittwoch, Donnerstag, Freitag, Samstag, Sonntag" },
-      { de: "heute / morgen / gestern", en: "today / tomorrow / yesterday", extra: "Three key time words", example: "Heute lerne ich, morgen auch!", speak: "heute, morgen, gestern" },
-      { de: "jetzt / später / früher", en: "now / later / earlier", extra: "Relative time", example: "Jetzt nicht, später!", speak: "jetzt, später, früher" },
-      { de: "morgens / abends", en: "in the morning / in the evening", extra: "Time of day", example: "Morgens trinke ich Kaffee.", speak: "Morgens trinke ich Kaffee" },
-      { de: "die Woche", en: "The week", extra: "diese Woche = this week", example: "Diese Woche bin ich sehr beschäftigt.", speak: "diese Woche" },
-      { de: "der Monat", en: "The month", extra: "12 months, all masculine", example: "Im Januar ist es kalt.", speak: "der Monat" },
-      { de: "das Jahr", en: "The year", extra: "neuter (das)", example: "Dieses Jahr lerne ich Deutsch!", speak: "dieses Jahr lerne ich Deutsch" },
-      { de: "der Frühling / Sommer / Herbst / Winter", en: "Spring / Summer / Autumn / Winter", extra: "All 4 seasons — all masculine", example: "Im Sommer ist es heiß.", speak: "Frühling, Sommer, Herbst, Winter" },
-      { de: "um ... Uhr", en: "at ... o'clock", extra: "um = at (for time)", example: "Der Zug kommt um acht Uhr.", speak: "Der Zug kommt um acht Uhr" },
-      { de: "Viertel nach / vor", en: "quarter past / to", extra: "Telling time precisely", example: "Es ist Viertel nach drei.", speak: "Es ist Viertel nach drei" },
-      { de: "halb", en: "half (past the PREVIOUS hour!)", extra: "halb drei = 2:30 NOT 3:30!", example: "halb drei = half past two (2:30)", speak: "Es ist halb drei" },
+    id:"adjectives", title:"Adjectives & Descriptions", emoji:"🎨", level:"B1", color:"#ff6b6b", xp:80,
+    desc:"Describe people and things. Key: adjectives change their endings based on gender — a core German feature.",
+    items:[
+      { de:"groß / klein", en:"big, tall / small, short", extra:"Most common opposite pair in German", example:"Der Mann ist groß. Das Kind ist sehr klein.", speak:"Der Mann ist groß. Das Kind ist sehr klein.", speakSlow:"groß, klein" },
+      { de:"schön / hässlich", en:"beautiful, nice / ugly", extra:"schön also means nice, lovely, good (weather)", example:"Das Wetter ist heute sehr schön!", speak:"Das Wetter ist heute sehr schön!", speakSlow:"schön, hässlich" },
+      { de:"neu / alt", en:"new / old", extra:"Works for people and objects equally", example:"Mein Auto ist neu. Das ist ein altes Haus.", speak:"Mein Auto ist neu. Das ist ein altes Haus.", speakSlow:"neu, alt" },
+      { de:"teuer / billig / kostenlos", en:"expensive / cheap / free (no cost)", extra:"Three essential shopping words", example:"Das ist zu teuer! Haben Sie etwas Billigeres?", speak:"Das ist zu teuer! Haben Sie etwas Billigeres?", speakSlow:"teuer, billig, kostenlos" },
+      { de:"gut / schlecht / okay", en:"good / bad / okay", extra:"Most used quality adjectives", example:"Das Essen war gut. Der Film war schlecht.", speak:"Das Essen war gut. Der Film war schlecht.", speakSlow:"gut, schlecht, okay" },
+      { de:"Adjektivendungen! ein großer Mann / eine große Frau / ein großes Kind", en:"Adjective endings change with gender!", extra:"-er (masc) · -e (fem) · -es (neut) after ein/eine", example:"Ich sehe einen großen Mann und eine kleine Frau.", speak:"ein großer Mann, eine große Frau, ein großes Kind.", speakSlow:"großer, große, großes" },
+      { de:"sehr / ein bisschen / zu / wirklich", en:"very / a little / too (much) / really", extra:"Intensity words — use them with all adjectives", example:"sehr gut! ein bisschen müde. zu teuer! wirklich schön!", speak:"sehr gut! Ein bisschen müde. Zu teuer! Wirklich schön!", speakSlow:"sehr, ein bisschen, zu, wirklich" },
     ]
   },
   {
-    id: "business", title: "Business German", emoji: "💼", level: "B2",
-    color: "#f97316", xp: 120,
-    description: "Professional vocabulary for the German workplace.",
-    items: [
-      { de: "die Besprechung", en: "Meeting", extra: "besprechen = to discuss", example: "Die Besprechung beginnt um neun Uhr.", speak: "Die Besprechung beginnt um neun Uhr" },
-      { de: "der Vertrag", en: "Contract", extra: "Must be written carefully!", example: "Bitte unterschreiben Sie den Vertrag.", speak: "Bitte unterschreiben Sie den Vertrag" },
-      { de: "das Unternehmen", en: "Company / Enterprise", extra: "Firma is also common", example: "Das Unternehmen hat 500 Mitarbeiter.", speak: "das Unternehmen" },
-      { de: "verhandeln", en: "To negotiate", extra: "Very important business verb", example: "Wir müssen den Preis verhandeln.", speak: "Wir müssen den Preis verhandeln" },
-      { de: "die Deadline", en: "Deadline", extra: "Same word used in German!", example: "Die Deadline ist Freitag.", speak: "Die Deadline ist Freitag" },
-      { de: "das Budget", en: "Budget", extra: "Same spelling, German pronunciation", example: "Das Budget ist leider begrenzt.", speak: "Das Budget ist begrenzt" },
-      { de: "erfolgreich", en: "Successful", extra: "Erfolg=success, reich=rich/full", example: "Das Projekt war sehr erfolgreich.", speak: "Das Projekt war sehr erfolgreich" },
-      { de: "der Kollege / die Kollegin", en: "Colleague (m/f)", extra: "-in suffix = feminine form", example: "Meine Kollegin heißt Sabine.", speak: "Meine Kollegin heißt Sabine" },
-      { de: "Ich würde gerne...", en: "I would like to...", extra: "Polite business phrasing", example: "Ich würde gerne einen Termin vereinbaren.", speak: "Ich würde gerne einen Termin vereinbaren" },
-      { de: "Mit freundlichen Grüßen", en: "Kind regards", extra: "Standard email closing", example: "Used at the end of every German business email", speak: "Mit freundlichen Grüßen" },
-      { de: "Könnten Sie...?", en: "Could you...?", extra: "Polite request form", example: "Könnten Sie das bitte wiederholen?", speak: "Könnten Sie das bitte wiederholen?" },
-      { de: "selbstverständlich", en: "Of course / Certainly", extra: "selbst=self, verständlich=understandable", example: "Selbstverständlich helfe ich Ihnen!", speak: "Selbstverständlich" },
+    id:"business", title:"Business German", emoji:"💼", level:"B2", color:"#f97316", xp:120,
+    desc:"Professional German. Formal register, polite forms and business vocabulary.",
+    items:[
+      { de:"Ich würde gerne einen Termin vereinbaren.", en:"I would like to arrange an appointment.", extra:"würde gerne = polite conditional form", example:"Könnten wir einen Termin für nächste Woche vereinbaren?", speak:"Ich würde gerne einen Termin vereinbaren.", speakSlow:"Ich würde gerne" },
+      { de:"Könnten Sie...? / Würden Sie bitte...?", en:"Could you...? / Would you please...?", extra:"Konjunktiv II = the polite request form", example:"Könnten Sie das bitte wiederholen?", speak:"Könnten Sie das bitte wiederholen?", speakSlow:"Könnten Sie?" },
+      { de:"die Besprechung / das Meeting", en:"Meeting / Meeting (both used in Germany)", extra:"English 'Meeting' is very common in German offices!", example:"Die Besprechung beginnt um neun Uhr.", speak:"Die Besprechung beginnt um neun Uhr.", speakSlow:"die Besprechung" },
+      { de:"Mit freundlichen Grüßen", en:"Kind regards (email sign-off)", extra:"Used to close EVERY German business email — non-negotiable!", example:"...und freue mich auf Ihre Antwort. Mit freundlichen Grüßen, Deric", speak:"Mit freundlichen Grüßen.", speakSlow:"Mit freundlichen Grüßen" },
+      { de:"Bitte unterschreiben Sie hier.", en:"Please sign here.", extra:"unterschreiben = to sign (under + write)", example:"Könnten Sie bitte hier unterschreiben?", speak:"Könnten Sie bitte hier unterschreiben?", speakSlow:"unterschreiben" },
+      { de:"selbstverständlich", en:"Of course / Certainly / Naturally", extra:"selbst=self · verständlich=understandable → naturally!", example:"Selbstverständlich helfe ich Ihnen gerne!", speak:"Selbstverständlich helfe ich Ihnen gerne!", speakSlow:"selbstverständlich" },
+      { de:"erfolgreich / professionell / zuverlässig", en:"successful / professional / reliable", extra:"Key qualities in German business culture", example:"Wir sind ein erfolgreiches und zuverlässiges Unternehmen.", speak:"Wir sind ein erfolgreiches und zuverlässiges Unternehmen.", speakSlow:"erfolgreich, professionell, zuverlässig" },
     ]
   },
 ];
 
-const ALL_ITEMS = [...FOUNDATIONS.flatMap(f => f.items.map(i => ({ ...i, level: f.level, lessonId: f.id }))),
-  ...LESSONS.flatMap(l => l.items.map(i => ({ ...i, level: l.level, lessonId: l.id })))];
+const ALL_LESSONS = [...FOUNDATIONS, ...LESSONS];
+const ALL_ITEMS = ALL_LESSONS.flatMap(l => l.items.map(i => ({ ...i, level:l.level, color:l.color })));
 
-function shuffleArray(arr) { return [...arr].sort(() => Math.random() - 0.5); }
+function shuffle(arr) { return [...arr].sort(() => Math.random() - 0.5); }
 
-function buildQuizSet(count = 10, levelFilter = null) {
-  let pool = ALL_ITEMS.filter(i => i.de && i.en);
-  if (levelFilter) pool = pool.filter(i => i.level === levelFilter);
-  pool = shuffleArray(pool).slice(0, count);
+function buildQuiz(count) {
+  const pool = shuffle(ALL_ITEMS).slice(0, count);
   return pool.map(q => {
-    const wrongs = shuffleArray(ALL_ITEMS.filter(x => x.en !== q.en).map(x => x.en)).slice(0, 3);
-    return { question: q.de, correct: q.en, extra: q.extra || "", example: q.example || "", options: shuffleArray([q.en, ...wrongs]), level: q.level, speak: q.speak || q.de };
+    const wrongs = shuffle(ALL_ITEMS.filter(x => x.en !== q.en)).slice(0, 3).map(x => x.en);
+    return { question:q.de, correct:q.en, options:shuffle([q.en,...wrongs]), speak:q.speak, level:q.level, extra:q.extra||"", example:q.example||"" };
   });
 }
 
-function getLevelColor(level) {
-  return { Foundation: "#00d4aa", A1: "#06b6d4", A2: "#84cc16", B1: "#a78bfa", B2: "#f97316", C1: "#ec4899" }[level] || "#666";
+function getLvlColor(l) {
+  return { Foundation:"#00d4aa", A1:"#06b6d4", A2:"#84cc16", B1:"#a78bfa", B2:"#f97316" }[l] || "#888";
 }
+
 function getProfLabel(score) {
-  if (score >= 90) return "C1 – Advanced";
-  if (score >= 75) return "B2 – Upper Intermediate";
-  if (score >= 60) return "B1 – Intermediate";
-  if (score >= 45) return "A2 – Elementary";
-  if (score >= 25) return "A1 – Beginner";
-  return "Foundation – Starting Out";
+  if (score >= 88) return { label:"C1 – Advanced", color:"#ec4899" };
+  if (score >= 72) return { label:"B2 – Upper Intermediate", color:"#f97316" };
+  if (score >= 56) return { label:"B1 – Intermediate", color:"#a78bfa" };
+  if (score >= 40) return { label:"A2 – Elementary", color:"#84cc16" };
+  if (score >= 20) return { label:"A1 – Beginner", color:"#06b6d4" };
+  return { label:"Foundation – Just Starting", color:"#00d4aa" };
 }
 
-// ─── COMPONENTS ──────────────────────────────────────────────────────────────
-
-function PronounceBtn({ text, size = 18 }) {
+// ─── SPEAK BUTTON ─────────────────────────────────────────────────────────────
+function SpeakBtn({ text, slow=false, size="md" }) {
   const [active, setActive] = useState(false);
+  const handle = (e) => {
+    e.stopPropagation();
+    if (active) { window.speechSynthesis?.cancel(); setActive(false); return; }
+    setActive(true);
+    SpeechEngine.speak(text, slow ? 0.55 : 0.82, () => setActive(false));
+  };
+  const sm = size === "sm";
   return (
-    <button onClick={e => { e.stopPropagation(); setActive(true); speak(text); setTimeout(() => setActive(false), 1200); }}
-      style={{ background: active ? "rgba(0,212,170,0.25)" : "rgba(0,212,170,0.1)", border: `1px solid ${active ? "#00d4aa" : "rgba(0,212,170,0.3)"}`, borderRadius: 8, padding: "4px 10px", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5, transition: "all .2s" }}>
-      <span style={{ fontSize: size, filter: active ? "drop-shadow(0 0 6px #00d4aa)" : "none", transition: "filter .2s" }}>🔊</span>
-      <span style={{ color: "#00d4aa", fontSize: 12, fontFamily: "'DM Sans', sans-serif" }}>{active ? "Playing..." : "Listen"}</span>
+    <button onClick={handle} style={{ padding: sm?"4px 9px":"7px 13px", background: active?"rgba(0,212,170,0.22)":"rgba(0,212,170,0.07)", border:`1.5px solid ${active?"#00d4aa":"rgba(0,212,170,0.28)"}`, borderRadius:9, cursor:"pointer", display:"inline-flex", alignItems:"center", gap:4, color:"#00d4aa", fontFamily:"inherit", fontSize: sm?11:13, transition:"all .2s", flexShrink:0 }}>
+      <span style={{ fontSize: sm?12:15 }}>{active?"⏹":"🔊"}</span>
+      <span>{active?"Stop": slow?"Slow":"Listen"}</span>
     </button>
+  );
+}
+
+// ─── LESSON CARD ──────────────────────────────────────────────────────────────
+function LessonCard({ lesson, done, onClick }) {
+  return (
+    <div onClick={onClick}
+      style={{ background:"#0d0d1b", border:`1px solid ${done?lesson.color+"55":"rgba(255,255,255,0.065)"}`, borderRadius:17, padding:15, marginBottom:9, cursor:"pointer", position:"relative", overflow:"hidden", transition:"border-color .2s,transform .18s,box-shadow .18s" }}
+      onMouseEnter={e=>{ e.currentTarget.style.transform="translateY(-2px)"; e.currentTarget.style.borderColor=lesson.color+"66"; e.currentTarget.style.boxShadow=`0 6px 22px ${lesson.color}16`; }}
+      onMouseLeave={e=>{ e.currentTarget.style.transform=""; e.currentTarget.style.borderColor=done?lesson.color+"55":"rgba(255,255,255,0.065)"; e.currentTarget.style.boxShadow="none"; }}>
+      <div style={{ position:"absolute", top:0, left:0, width:"100%", height:"2.5px", borderRadius:"17px 17px 0 0", background:done?lesson.color:"transparent" }} />
+      <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+        <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+          <div style={{ width:45, height:45, background:lesson.color+"18", borderRadius:13, display:"flex", alignItems:"center", justifyContent:"center", fontSize:23, flexShrink:0 }}>{lesson.emoji}</div>
+          <div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:14 }}>{lesson.title}</div>
+            {lesson.desc && <div style={{ fontSize:11, color:"rgba(255,255,255,.36)", marginTop:2, lineHeight:1.4 }}>{lesson.desc.length>65?lesson.desc.slice(0,65)+"...":lesson.desc}</div>}
+            <div style={{ display:"flex", gap:6, marginTop:6, flexWrap:"wrap", alignItems:"center" }}>
+              <span style={{ borderRadius:20, padding:"2px 9px", fontSize:10, fontWeight:600, color:getLvlColor(lesson.level), background:getLvlColor(lesson.level)+"22" }}>{lesson.level}</span>
+              <span style={{ background:"linear-gradient(135deg,#f59e0b,#f97316)", color:"#060610", fontWeight:700, borderRadius:20, padding:"2px 9px", fontSize:10, fontFamily:"'Syne',sans-serif" }}>+{lesson.xp} XP</span>
+              <span style={{ fontSize:10, color:"rgba(255,255,255,.3)" }}>{lesson.items.length} items</span>
+            </div>
+          </div>
+        </div>
+        <div style={{ fontSize:done?20:16, color:done?"#00d4aa":"rgba(255,255,255,.22)", flexShrink:0, marginLeft:8 }}>{done?"✅":"→"}</div>
+      </div>
+    </div>
   );
 }
 
 // ─── MAIN APP ─────────────────────────────────────────────────────────────────
 export default function App() {
-  const [screen, setScreen] = useState("onboard");
-  const [userName, setUserName] = useState("");
-  const [nameInput, setNameInput] = useState("");
-  const [tab, setTab] = useState("learn");
+  const [userName, setUserName]             = useStorage("userName","");
+  const [completedLessons, setCompleted]    = useStorage("completedLessons",{});
+  const [xpTotal, setXP]                    = useStorage("xpTotal",0);
+  const [quizHistory, setQuizHistory]       = useStorage("quizHistory",[]);
+  const [streak, setStreak]                 = useStorage("streak",0);
+  const [lastActive, setLastActive]         = useStorage("lastActive","");
 
-  const [completedLessons, setCompletedLessons] = useState({});
-  const [xpTotal, setXpTotal] = useState(0);
-  const [quizHistory, setQuizHistory] = useState([]);
-  const [streak, setStreak] = useState(0);
+  const [screen, setScreen]     = useState(userName?"app":"onboard");
+  const [nameInput, setName]    = useState("");
+  const [tab, setTab]           = useState("learn");
+  const [lessonId, setLessonId] = useState(null);
+  const [step, setStep]         = useState(0);
+  const [mode, setMode]         = useState("learn");
+  const [flipped, setFlipped]   = useState(false);
+  const [quizSet, setQuizSet]   = useState([]);
+  const [qIdx, setQIdx]         = useState(0);
+  const [qSel, setQSel]         = useState(null);
+  const [qScore, setQScore]     = useState(0);
+  const [qAnswers, setQAnswers] = useState([]);
+  const [qDone, setQDone]       = useState(false);
+  const [qType, setQType]       = useState("standard");
+  const [resetOK, setResetOK]   = useState(false);
 
-  const [activeCourse, setActiveCourse] = useState(null);
-  const [courseType, setCourseType] = useState(null);
-  const [lessonStep, setLessonStep] = useState(0);
-  const [lessonMode, setLessonMode] = useState("learn");
-  const [cardFlipped, setCardFlipped] = useState(false);
+  useEffect(() => { SpeechEngine.init(); }, []);
 
-  const [quizSet, setQuizSet] = useState([]);
-  const [quizIdx, setQuizIdx] = useState(0);
-  const [quizSelected, setQuizSelected] = useState(null);
-  const [quizScore, setQuizScore] = useState(0);
-  const [quizAnswers, setQuizAnswers] = useState([]);
-  const [quizDone, setQuizDone] = useState(false);
-  const [quizType, setQuizType] = useState("standard");
-
-  
   useEffect(() => {
-    const load = () => {};
-    window.speechSynthesis?.addEventListener("voiceschanged", load);
-    window.speechSynthesis?.getVoices();
-    return () => window.speechSynthesis?.removeEventListener("voiceschanged", load);
-  }, []);
+    if (!userName) return;
+    const today = new Date().toDateString();
+    if (lastActive !== today) {
+      const yesterday = new Date(Date.now()-86400000).toDateString();
+      if (lastActive && lastActive !== yesterday) setStreak(0);
+      setLastActive(today);
+    }
+  }, [userName]);
 
-  const activeCourseData = activeCourse
-    ? (courseType === "foundation" ? FOUNDATIONS : LESSONS).find(l => l.id === activeCourse)
-    : null;
-
-  const totalLessons = FOUNDATIONS.length + LESSONS.length;
+  const activeLesson = ALL_LESSONS.find(l => l.id === lessonId);
   const completedCount = Object.keys(completedLessons).length;
-  
-  const avgScore = quizHistory.length ? Math.round(quizHistory.reduce((a, q) => a + q.pct, 0) / quizHistory.length) : 0;
-  const proficiency = getProfLabel(avgScore || Math.round((completedCount / totalLessons) * 50));
+  const avgScore = quizHistory.length ? Math.round(quizHistory.reduce((a,q)=>a+q.pct,0)/quizHistory.length) : 0;
+  const prof = getProfLabel(avgScore || Math.round((completedCount/ALL_LESSONS.length)*50));
 
-  function startLesson(id, type) {
-    setActiveCourse(id); setCourseType(type);
-    setLessonStep(0); setLessonMode("learn"); setCardFlipped(false); setTab("lesson");
-  }
+  function openLesson(id) { setLessonId(id); setStep(0); setMode("learn"); setFlipped(false); setTab("lesson"); }
 
   function nextStep() {
-    const course = activeCourseData;
-    if (!course) return;
-    if (lessonMode === "learn") {
-      if (lessonStep < course.items.length - 1) { setLessonStep(s => s + 1); setCardFlipped(false); }
-      else { setLessonMode("review"); setLessonStep(0); setCardFlipped(false); }
+    if (!activeLesson) return;
+    if (mode==="learn") {
+      if (step<activeLesson.items.length-1) { setStep(s=>s+1); setFlipped(false); }
+      else { setMode("review"); setStep(0); setFlipped(false); }
     } else {
-      if (lessonStep < course.items.length - 1) { setLessonStep(s => s + 1); setCardFlipped(false); }
+      if (step<activeLesson.items.length-1) { setStep(s=>s+1); setFlipped(false); }
       else {
-        setLessonMode("done");
-        if (!completedLessons[activeCourse]) {
-          setCompletedLessons(prev => ({ ...prev, [activeCourse]: true }));
-          setXpTotal(prev => prev + course.xp);
-          setStreak(s => s + 1);
+        setMode("done");
+        if (!completedLessons[lessonId]) {
+          setCompleted(prev=>({...prev,[lessonId]:true}));
+          setXP(prev=>prev+activeLesson.xp);
+          setStreak(s=>s+1);
         }
       }
     }
   }
 
-  function startQuiz(type = "standard") {
-    const count = type === "exam" ? 25 : 12;
-    setQuizSet(buildQuizSet(Math.min(count, ALL_ITEMS.length)));
-    setQuizIdx(0); setQuizSelected(null); setQuizScore(0);
-    setQuizAnswers([]); setQuizDone(false); setQuizType(type); setTab("quiz");
+  function startQuiz(type) {
+    const count = type==="exam"?25:12;
+    setQuizSet(buildQuiz(Math.min(count,ALL_ITEMS.length)));
+    setQIdx(0); setQSel(null); setQScore(0); setQAnswers([]); setQDone(false); setQType(type); setTab("quiz");
   }
 
-  function handleAnswer(opt) {
-    if (quizSelected !== null) return;
-    setQuizSelected(opt);
-    const isCorrect = opt === quizSet[quizIdx].correct;
-    if (isCorrect) { setQuizScore(s => s + 1); speak(quizSet[quizIdx].speak || quizSet[quizIdx].question, 0.9); }
-    setQuizAnswers(prev => [...prev, { q: quizSet[quizIdx].question, selected: opt, correct: quizSet[quizIdx].correct, isCorrect }]);
-    setTimeout(() => {
-      if (quizIdx < quizSet.length - 1) { setQuizIdx(i => i + 1); setQuizSelected(null); }
+  function answerQuiz(opt) {
+    if (qSel!==null) return;
+    setQSel(opt);
+    const correct = opt===quizSet[qIdx].correct;
+    const newScore = qScore+(correct?1:0);
+    if (correct) SpeechEngine.speak(quizSet[qIdx].speak||quizSet[qIdx].question, 0.82);
+    setQAnswers(prev=>[...prev,{q:quizSet[qIdx].question,selected:opt,correct:quizSet[qIdx].correct,isCorrect:correct}]);
+    setTimeout(()=>{
+      if (qIdx<quizSet.length-1) { setQIdx(i=>i+1); setQSel(null); }
       else {
-        setQuizDone(true);
-        const finalScore = quizScore + (isCorrect ? 1 : 0);
-        const pct = Math.round((finalScore / quizSet.length) * 100);
-        setQuizHistory(prev => [...prev, { date: new Date().toLocaleDateString(), score: finalScore, total: quizSet.length, pct, type: quizType }]);
+        setQDone(true);
+        const pct = Math.round((newScore/quizSet.length)*100);
+        setQuizHistory(prev=>[...prev,{date:new Date().toLocaleDateString(),score:newScore,total:quizSet.length,pct,type}]);
       }
-    }, 1100);
+    },1100);
   }
 
-  // ── ONBOARDING ────────────────────────────────────────────────────────────
-  if (screen === "onboard") {
-    return (
-      <div style={{ minHeight: "100vh", background: "#080810", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, fontFamily: "'DM Sans', sans-serif", position: "relative", overflow: "hidden" }}>
-        <style>{`
-          @import url('https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:wght@300;400;500;600&display=swap');
-          *{box-sizing:border-box;margin:0;padding:0}
-          body{background:#080810}
-          ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:#080810}::-webkit-scrollbar-thumb{background:#1e1e30;border-radius:3px}
-          @keyframes fadeUp{from{opacity:0;transform:translateY(32px)}to{opacity:1;transform:translateY(0)}}
-          @keyframes floatDE{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-12px) rotate(2deg)}}
-          @keyframes pulse{0%,100%{opacity:.4;transform:scale(1)}50%{opacity:1;transform:scale(1.3)}}
-          @keyframes gradMove{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
-          .ob-card{animation:fadeUp .7s ease both;max-width:460px;width:100%;text-align:center}
-          .flag{font-size:80px;display:inline-block;animation:floatDE 4s ease-in-out infinite;margin-bottom:18px}
-          .ob-title{font-family:'Syne',sans-serif;font-size:clamp(36px,8vw,58px);font-weight:800;line-height:1.05;background:linear-gradient(135deg,#00d4aa,#06b6d4,#a78bfa);background-size:200% 200%;-webkit-background-clip:text;-webkit-text-fill-color:transparent;animation:gradMove 4s ease infinite;margin-bottom:6px}
-          .ob-sub{color:#00d4aa;font-size:17px;margin-bottom:6px}
-          .ob-desc{color:rgba(255,255,255,0.4);font-size:14px;line-height:1.6;margin-bottom:32px}
-          .ob-label{display:block;text-align:left;color:rgba(255,255,255,0.45);font-size:11px;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:9px}
-          .ob-input{background:rgba(255,255,255,0.04);border:2px solid rgba(0,212,170,0.2);border-radius:14px;color:white;font-size:18px;padding:15px 18px;width:100%;outline:none;transition:border-color .2s;font-family:'DM Sans',sans-serif;margin-bottom:14px}
-          .ob-input:focus{border-color:#00d4aa;background:rgba(0,212,170,0.04)}
-          .ob-input::placeholder{color:rgba(255,255,255,0.2)}
-          .ob-btn{background:linear-gradient(135deg,#00d4aa,#06b6d4);border:none;border-radius:14px;color:#060610;font-size:17px;font-weight:700;padding:16px;width:100%;cursor:pointer;font-family:'Syne',sans-serif;letter-spacing:.5px;transition:transform .15s,box-shadow .15s}
-          .ob-btn:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 10px 30px rgba(0,212,170,0.35)}
-          .ob-btn:disabled{opacity:.35;cursor:not-allowed}
-          .ob-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:28px}
-          .ob-pill{background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:20px;padding:5px 14px;font-size:12px;color:rgba(255,255,255,0.5)}
-          .star{position:absolute;border-radius:50%;animation:pulse 2s ease-in-out infinite}
-        `}</style>
-        {[...Array(22)].map((_, i) => (
-          <div key={i} className="star" style={{ width: (Math.random() * 2.5 + 1) + "px", height: (Math.random() * 2.5 + 1) + "px", left: Math.random() * 100 + "%", top: Math.random() * 100 + "%", background: ["#00d4aa", "#06b6d4", "#a78bfa"][Math.floor(Math.random() * 3)], animationDelay: Math.random() * 3 + "s" }} />
-        ))}
-        <div style={{ position: "absolute", inset: 0, background: "radial-gradient(ellipse 70% 50% at 50% 0%, rgba(0,212,170,0.07) 0%, transparent 60%)", pointerEvents: "none" }} />
-        <div className="ob-card">
-          <div className="flag">🇩🇪</div>
-          <h1 className="ob-title">DeutschPro</h1>
-          <p className="ob-sub">Your complete German tutor — from scratch</p>
-          <p className="ob-desc">Learn the alphabet, sounds, phonics, grammar, vocabulary and real conversation. With pronunciation on every word.</p>
-          <label className="ob-label">What's your name?</label>
-          <input className="ob-input" placeholder="e.g. Deric" value={nameInput} onChange={e => setNameInput(e.target.value)}
-            onKeyDown={e => { if (e.key === "Enter" && nameInput.trim()) { setUserName(nameInput.trim()); setScreen("app"); } }} />
-          <button className="ob-btn" disabled={!nameInput.trim()} onClick={() => { if (nameInput.trim()) { setUserName(nameInput.trim()); setScreen("app"); } }}>
-            Lass uns beginnen! (Let's begin) 🚀
-          </button>
-          <div className="ob-pills">
-            {["Alphabet & Sounds", "Phonics Rules", "Grammar Basics", "Vocabulary", "Pronunciation Audio", "Quizzes & Exams", "Progress Dashboard"].map(f => <span key={f} className="ob-pill">{f}</span>)}
-          </div>
+  function resetAll() {
+    setCompleted({}); setXP(0); setQuizHistory([]); setStreak(0); setLastActive(""); setResetOK(false);
+  }
+
+  const CSS = `
+    @import url('https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:wght@400;500;600&display=swap');
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:#07070f;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+    ::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:#07070f}::-webkit-scrollbar-thumb{background:#1a1a28;border-radius:4px}
+    @keyframes fadeUp{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-11px)}}
+    @keyframes slideUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes bounceIn{from{opacity:0;transform:scale(.88)}to{opacity:1;transform:scale(1)}}
+    .slide{animation:slideUp .3s ease both}
+    .bounce{animation:bounceIn .38s cubic-bezier(.34,1.56,.64,1) both}
+    .topbar{background:rgba(7,7,15,.97);backdrop-filter:blur(28px);border-bottom:1px solid rgba(255,255,255,0.055);padding:11px 16px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100}
+    .logo{font-family:'Syne',sans-serif;font-size:18px;font-weight:800;color:#00d4aa}.logo span{color:white}
+    .bottom-nav{position:fixed;bottom:0;left:0;right:0;background:rgba(7,7,15,.97);backdrop-filter:blur(28px);border-top:1px solid rgba(255,255,255,0.055);display:flex;justify-content:space-around;padding:7px 0 env(safe-area-inset-bottom,12px);z-index:200}
+    .nav-btn{background:none;border:none;color:rgba(255,255,255,.32);cursor:pointer;padding:7px 10px;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:3px;transition:color .2s,background .2s;min-width:56px;font-family:inherit;font-size:10px}
+    .nav-btn.active{color:#00d4aa;background:rgba(0,212,170,.09)}
+    .content{max-width:700px;margin:0 auto;padding:18px 14px 100px}
+    .pbar{height:7px;background:rgba(255,255,255,.065);border-radius:4px;overflow:hidden}
+    .pfill{height:100%;border-radius:4px;transition:width .85s ease}
+    .flash-wrap{width:100%;max-width:420px;height:240px;perspective:1100px;cursor:pointer;margin:10px auto 0}
+    .flash-inner{position:relative;width:100%;height:100%;transition:transform .52s cubic-bezier(.4,0,.2,1);transform-style:preserve-3d}
+    .flash-inner.flipped{transform:rotateY(180deg)}
+    .flash-face{position:absolute;width:100%;height:100%;backface-visibility:hidden;border-radius:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:22px;text-align:center}
+    .flash-front{background:linear-gradient(145deg,#0d0d1b,#141428);border:1.5px solid rgba(255,255,255,.08)}
+    .flash-back{background:linear-gradient(145deg,#091f18,#071520);border:1.5px solid rgba(0,212,170,.28);transform:rotateY(180deg)}
+    .qopt{background:rgba(255,255,255,.03);border:2px solid rgba(255,255,255,.08);border-radius:13px;padding:14px 16px;cursor:pointer;font-size:15px;color:white;font-family:inherit;text-align:left;transition:all .15s;width:100%;margin-bottom:9px;display:block}
+    .qopt:hover:not(.correct):not(.wrong){border-color:rgba(0,212,170,.45);background:rgba(0,212,170,.06);transform:translateX(4px)}
+    .qopt.correct{border-color:#00d4aa;background:rgba(0,212,170,.12)}
+    .qopt.wrong{border-color:#ff6b6b;background:rgba(255,107,107,.1)}
+    .kpi{background:#0d0d1b;border:1px solid rgba(255,255,255,.065);border-radius:15px;padding:16px}
+    .dash{background:#0d0d1b;border:1px solid rgba(255,255,255,.065);border-radius:16px;padding:17px;margin-bottom:11px}
+    .dash-t{font-family:'Syne',sans-serif;font-weight:700;font-size:14px;margin-bottom:13px}
+    .btn-p{background:linear-gradient(135deg,#00d4aa,#06b6d4);border:none;color:#060610;border-radius:13px;padding:13px 22px;cursor:pointer;font-size:15px;font-weight:700;font-family:'Syne',sans-serif;transition:transform .15s,box-shadow .15s}
+    .btn-p:hover{transform:translateY(-2px);box-shadow:0 7px 22px rgba(0,212,170,.28)}
+    .btn-g{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:white;border-radius:13px;padding:13px 22px;cursor:pointer;font-size:15px;font-family:inherit;transition:background .2s}
+    .btn-g:hover{background:rgba(255,255,255,.1)}
+    .alpha-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px}
+    .alpha-item{background:#0d0d1b;border:1px solid rgba(255,255,255,.065);border-radius:13px;padding:12px 8px;text-align:center;cursor:pointer;transition:border-color .2s,transform .15s}
+    .alpha-item:hover{border-color:rgba(0,212,170,.4);transform:scale(1.06)}
+    .phonics-card{background:#0d0d1b;border:1px solid rgba(255,255,255,.065);border-radius:15px;padding:16px;margin-bottom:10px}
+    .word-chip{background:rgba(167,139,250,.1);border:1px solid rgba(167,139,250,.25);border-radius:8px;padding:4px 11px;color:#a78bfa;font-size:13px;cursor:pointer;font-family:'Syne',sans-serif;font-weight:700;transition:background .2s;display:inline-block}
+    .word-chip:hover{background:rgba(167,139,250,.22)}
+    .empty{background:#0d0d1b;border:1px solid rgba(255,255,255,.055);border-radius:13px;padding:20px;text-align:center;color:rgba(255,255,255,.33);font-size:14px;margin-bottom:9px}
+    .divider{display:flex;align-items:center;gap:10px;margin:18px 0 11px}
+    .divline{flex:1;height:1px;background:rgba(255,255,255,.055)}
+    .rec{border:1px solid;border-radius:12px;padding:12px 15px;margin-bottom:9px}
+    .save-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#00d4aa;background:rgba(0,212,170,.09);border:1px solid rgba(0,212,170,.2);border-radius:20px;padding:3px 10px}
+    .ob-input{background:rgba(255,255,255,.04);border:2px solid rgba(0,212,170,.2);border-radius:14px;color:white;font-size:18px;padding:14px 18px;width:100%;outline:none;font-family:inherit;transition:border-color .2s;margin-bottom:12px}
+    .ob-input:focus{border-color:#00d4aa}
+    .ob-input::placeholder{color:rgba(255,255,255,.2)}
+  `;
+
+  // ── ONBOARD ────────────────────────────────────────────────────────────────
+  if (screen==="onboard") return (
+    <div style={{ minHeight:"100vh", background:"#07070f", display:"flex", alignItems:"center", justifyContent:"center", padding:20, fontFamily:"'DM Sans',sans-serif", color:"white", position:"relative", overflow:"hidden" }}>
+      <style>{CSS}</style>
+      <div style={{ position:"absolute", width:420, height:420, borderRadius:"50%", background:"radial-gradient(circle,rgba(0,212,170,.07) 0%,transparent 70%)", top:"-8%", left:"-8%", pointerEvents:"none" }}/>
+      <div style={{ position:"absolute", width:300, height:300, borderRadius:"50%", background:"radial-gradient(circle,rgba(167,139,250,.06) 0%,transparent 70%)", bottom:"5%", right:"5%", pointerEvents:"none" }}/>
+      <div style={{ maxWidth:460, width:"100%", textAlign:"center", animation:"fadeUp .65s ease both" }}>
+        <div style={{ fontSize:78, animation:"float 4s ease-in-out infinite", display:"inline-block", marginBottom:18 }}>🇩🇪</div>
+        <h1 style={{ fontFamily:"'Syne',sans-serif", fontSize:"clamp(38px,8vw,58px)", fontWeight:800, lineHeight:1.05, background:"linear-gradient(135deg,#00d4aa 0%,#06b6d4 50%,#a78bfa 100%)", WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent", marginBottom:8 }}>DeutschPro</h1>
+        <p style={{ color:"#00d4aa", fontSize:16, marginBottom:7 }}>Your complete German tutor — from absolute zero</p>
+        <p style={{ color:"rgba(255,255,255,.38)", fontSize:13, lineHeight:1.7, marginBottom:34 }}>
+          Alphabet · Phonics · Grammar · Vocabulary · Pronunciation<br/>
+          <strong style={{ color:"#00d4aa" }}>💾 Everything saves automatically — your progress is permanent.</strong>
+        </p>
+        <label style={{ display:"block", textAlign:"left", color:"rgba(255,255,255,.4)", fontSize:11, textTransform:"uppercase", letterSpacing:1.2, marginBottom:8 }}>Your name</label>
+        <input className="ob-input" placeholder="e.g. Deric" autoFocus value={nameInput} onChange={e=>setName(e.target.value)}
+          onFocus={e=>e.target.style.borderColor="#00d4aa"} onBlur={e=>e.target.style.borderColor="rgba(0,212,170,.2)"}
+          onKeyDown={e=>{ if(e.key==="Enter"&&nameInput.trim()){setUserName(nameInput.trim());setScreen("app");}}} />
+        <button className="btn-p" style={{ width:"100%", fontSize:17 }} disabled={!nameInput.trim()} onClick={()=>{if(nameInput.trim()){setUserName(nameInput.trim());setScreen("app");}}}>
+          Lass uns beginnen! 🚀
+        </button>
+        <div style={{ display:"flex", flexWrap:"wrap", gap:7, justifyContent:"center", marginTop:24 }}>
+          {["Alphabet & Sounds","Phonics Rules","Grammar Basics","Vocabulary","Audio Pronunciation","Quizzes & Exams","Progress Saved Forever"].map(f=>(
+            <span key={f} style={{ background:"rgba(255,255,255,.04)", border:"1px solid rgba(255,255,255,.08)", borderRadius:20, padding:"4px 11px", fontSize:11, color:"rgba(255,255,255,.38)" }}>{f}</span>
+          ))}
         </div>
       </div>
-    );
-  }
+    </div>
+  );
 
-  // ── MAIN APP ──────────────────────────────────────────────────────────────
+  // ── MAIN APP ───────────────────────────────────────────────────────────────
   return (
-    <div style={{ minHeight: "100vh", background: "#080810", fontFamily: "'DM Sans', sans-serif", color: "white" }}>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:wght@300;400;500;600&display=swap');
-        *{box-sizing:border-box;margin:0;padding:0}
-        body{background:#080810;overscroll-behavior:none}
-        ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:#080810}::-webkit-scrollbar-thumb{background:#1e1e30;border-radius:3px}
-        @keyframes slideUp{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:translateY(0)}}
-        @keyframes flipIn{from{opacity:0;transform:rotateY(-15deg)}to{opacity:1;transform:rotateY(0)}}
-        @keyframes bounceIn{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:scale(1)}}
-        @keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
-        .slide{animation:slideUp .35s ease both}
-        .bounce{animation:bounceIn .4s cubic-bezier(.34,1.56,.64,1) both}
-
-        .topbar{background:rgba(8,8,16,.97);backdrop-filter:blur(24px);border-bottom:1px solid rgba(255,255,255,0.06);padding:12px 18px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100}
-        .logo{font-family:'Syne',sans-serif;font-size:19px;font-weight:800;color:#00d4aa}.logo span{color:white}
-        .greeting{font-size:11px;color:rgba(255,255,255,0.35);margin-top:1px}
-        .xp-display{font-family:'Syne',sans-serif;font-weight:700;font-size:15px;color:#f59e0b}
-        .streak-display{font-family:'Syne',sans-serif;font-weight:700;font-size:15px;color:#f97316}
-
-        .bottom-nav{position:fixed;bottom:0;left:0;right:0;background:rgba(8,8,16,.97);backdrop-filter:blur(24px);border-top:1px solid rgba(255,255,255,0.07);display:flex;justify-content:space-around;align-items:center;padding:8px 0 14px;z-index:200}
-        .nav-btn{background:none;border:none;color:rgba(255,255,255,0.35);font-family:'DM Sans',sans-serif;font-size:10px;cursor:pointer;padding:7px 10px;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:3px;transition:color .2s,background .2s;min-width:58px}
-        .nav-btn.active{color:#00d4aa;background:rgba(0,212,170,0.1)}
-
-        .content{max-width:700px;margin:0 auto;padding:20px 14px 100px}
-
-        .section-title{font-family:'Syne',sans-serif;font-size:22px;font-weight:800}
-        .section-sub{color:rgba(255,255,255,0.4);font-size:14px;margin-top:4px}
-
-        .pbar{height:8px;background:rgba(255,255,255,0.07);border-radius:4px;overflow:hidden;margin-top:12px}
-        .pfill{height:100%;border-radius:4px;transition:width 1s ease}
-
-        .card{background:#0e0e1a;border:1px solid rgba(255,255,255,0.07);border-radius:18px;padding:18px;margin-bottom:10px;cursor:pointer;position:relative;overflow:hidden;transition:border-color .2s,transform .18s,box-shadow .18s}
-        .card:hover{transform:translateY(-2px);box-shadow:0 8px 28px rgba(0,0,0,.4)}
-        .card-top-line{position:absolute;top:0;left:0;width:100%;height:2.5px;border-radius:18px 18px 0 0}
-
-        .level-badge{border-radius:20px;padding:3px 11px;font-size:12px;font-weight:600;display:inline-flex;align-items:center}
-        .xp-badge{background:linear-gradient(135deg,#f59e0b,#f97316);color:#060610;font-weight:700;border-radius:20px;padding:3px 10px;font-size:12px;font-family:'Syne',sans-serif}
-
-        .btn-primary{background:linear-gradient(135deg,#00d4aa,#06b6d4);border:none;color:#060610;border-radius:13px;padding:14px 24px;cursor:pointer;font-size:15px;font-weight:700;font-family:'Syne',sans-serif;transition:transform .15s,box-shadow .15s;display:inline-block}
-        .btn-primary:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,212,170,.3)}
-        .btn-ghost{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:white;border-radius:13px;padding:14px 24px;cursor:pointer;font-size:15px;font-family:'DM Sans',sans-serif;transition:background .2s}
-        .btn-ghost:hover{background:rgba(255,255,255,.1)}
-
-        .flashcard{width:100%;max-width:420px;height:240px;perspective:1100px;cursor:pointer;margin:12px auto 0}
-        .flash-inner{position:relative;width:100%;height:100%;transition:transform .55s cubic-bezier(.4,0,.2,1);transform-style:preserve-3d}
-        .flash-inner.flipped{transform:rotateY(180deg)}
-        .flash-face{position:absolute;width:100%;height:100%;backface-visibility:hidden;border-radius:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center}
-        .flash-front{background:linear-gradient(145deg,#0e0e1a,#16162a);border:2px solid rgba(255,255,255,0.08)}
-        .flash-back{background:linear-gradient(145deg,#0a2820,#081828);border:2px solid rgba(0,212,170,0.3);transform:rotateY(180deg)}
-
-        .quiz-opt{background:rgba(255,255,255,0.03);border:2px solid rgba(255,255,255,0.09);border-radius:14px;padding:15px 18px;cursor:pointer;font-size:15px;color:white;font-family:'DM Sans',sans-serif;text-align:left;transition:border-color .15s,background .15s,transform .1s;width:100%;margin-bottom:10px}
-        .quiz-opt:hover:not(.correct):not(.wrong){border-color:rgba(0,212,170,.5);background:rgba(0,212,170,.06);transform:translateX(4px)}
-        .quiz-opt.correct{border-color:#00d4aa;background:rgba(0,212,170,.12);color:white}
-        .quiz-opt.wrong{border-color:#ff6b6b;background:rgba(255,107,107,.1)}
-
-        .kpi-card{background:#0e0e1a;border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:18px}
-        .dash-card{background:#0e0e1a;border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:18px;margin-bottom:12px}
-        .dash-title{font-family:'Syne',sans-serif;font-weight:700;font-size:15px;margin-bottom:14px}
-
-        .empty{background:#0e0e1a;border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:22px;text-align:center;color:rgba(255,255,255,.35);font-size:14px;margin-bottom:10px}
-
-        .pro-tip{background:rgba(0,212,170,.06);border:1px solid rgba(0,212,170,.2);border-radius:14px;padding:14px 16px;margin-top:14px;font-size:13px;color:rgba(255,255,255,.7);line-height:1.6}
-        .pro-tip strong{color:#00d4aa}
-
-        .alphabet-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px;margin-bottom:8px}
-        .alpha-item{background:#0e0e1a;border:1px solid rgba(255,255,255,.07);border-radius:14px;padding:14px 10px;text-align:center;cursor:pointer;transition:border-color .2s,transform .15s}
-        .alpha-item:hover{border-color:rgba(0,212,170,.4);transform:scale(1.05)}
-
-        .phonics-card{background:#0e0e1a;border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:18px;margin-bottom:12px}
-
-        .back-btn{background:rgba(255,255,255,.05);border:none;color:rgba(255,255,255,.5);border-radius:10px;padding:8px 16px;cursor:pointer;font-size:14px;font-family:'DM Sans',sans-serif;margin-bottom:18px;display:inline-flex;align-items:center;gap:6px;transition:background .2s}
-        .back-btn:hover{background:rgba(255,255,255,.09)}
-
-        .section-divider{display:flex;align-items:center;gap:10px;margin:20px 0 12px}
-        .divider-line{flex:1;height:1px;background:rgba(255,255,255,.06)}
-
-        .rec-item{border:1px solid;border-radius:12px;padding:12px 15px;margin-bottom:9px}
-        .rec-title{font-weight:600;font-size:14px;margin-bottom:3px}
-        .rec-sub{color:rgba(255,255,255,.45);font-size:13px}
-      `}</style>
+    <div style={{ minHeight:"100vh", background:"#07070f", fontFamily:"'DM Sans',sans-serif", color:"white" }}>
+      <style>{CSS}</style>
 
       {/* TOPBAR */}
       <header className="topbar">
         <div>
           <div className="logo">Deutsch<span>Pro</span></div>
-          <div className="greeting">Guten Tag, {userName}! 👋</div>
+          <div style={{ fontSize:11, color:"rgba(255,255,255,.32)", marginTop:1 }}>Guten Tag, {userName}! 👋</div>
         </div>
-        <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
-          <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 10, color: "rgba(255,255,255,.3)", textTransform: "uppercase", letterSpacing: .5 }}>XP</div>
-            <div className="xp-display">⭐{xpTotal}</div>
+        <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+          <div className="save-pill">💾 Saved</div>
+          <div style={{ textAlign:"center" }}>
+            <div style={{ fontSize:9, color:"rgba(255,255,255,.28)", textTransform:"uppercase", letterSpacing:.5 }}>XP</div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, color:"#f59e0b" }}>⭐{xpTotal}</div>
           </div>
-          <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 10, color: "rgba(255,255,255,.3)", textTransform: "uppercase", letterSpacing: .5 }}>Streak</div>
-            <div className="streak-display">🔥{streak}</div>
+          <div style={{ textAlign:"center" }}>
+            <div style={{ fontSize:9, color:"rgba(255,255,255,.28)", textTransform:"uppercase", letterSpacing:.5 }}>Streak</div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, color:"#f97316" }}>🔥{streak}</div>
           </div>
         </div>
       </header>
 
-      {/* CONTENT */}
       <div className="content">
 
-        {/* ── LESSON VIEW ── */}
-        {tab === "lesson" && activeCourseData && (
+        {/* ── LESSON VIEW ────────────────────────────────────────────────── */}
+        {tab==="lesson" && activeLesson && (
           <div className="slide">
-            <button className="back-btn" onClick={() => setTab("learn")}>← Back to Lessons</button>
-
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 14, marginBottom: 8 }}>
-              <span style={{ fontSize: 36 }}>{activeCourseData.emoji}</span>
+            <button className="btn-g" style={{ padding:"7px 14px", fontSize:13, marginBottom:16 }} onClick={()=>setTab("learn")}>← Back</button>
+            <div style={{ display:"flex", gap:13, alignItems:"flex-start", marginBottom:6 }}>
+              <span style={{ fontSize:34 }}>{activeLesson.emoji}</span>
               <div>
-                <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 800, fontSize: 20 }}>{activeCourseData.title}</div>
-                <div style={{ fontSize: 13, color: "rgba(255,255,255,.45)", marginTop: 4, lineHeight: 1.5 }}>{activeCourseData.description}</div>
-                <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                  <span className="level-badge" style={{ background: getLevelColor(activeCourseData.level) + "22", color: getLevelColor(activeCourseData.level) }}>{activeCourseData.level}</span>
-                  <span className="xp-badge">+{activeCourseData.xp} XP</span>
+                <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:800, fontSize:19 }}>{activeLesson.title}</div>
+                <div style={{ fontSize:12, color:"rgba(255,255,255,.4)", marginTop:3, lineHeight:1.5 }}>{activeLesson.desc}</div>
+                <div style={{ display:"flex", gap:8, marginTop:7, flexWrap:"wrap", alignItems:"center" }}>
+                  <span style={{ borderRadius:20, padding:"3px 10px", fontSize:11, fontWeight:600, color:getLvlColor(activeLesson.level), background:getLvlColor(activeLesson.level)+"22" }}>{activeLesson.level}</span>
+                  <span style={{ background:"linear-gradient(135deg,#f59e0b,#f97316)", color:"#060610", fontWeight:700, borderRadius:20, padding:"3px 10px", fontSize:11, fontFamily:"'Syne',sans-serif" }}>+{activeLesson.xp} XP</span>
+                  {completedLessons[lessonId] && <span style={{ fontSize:11, color:"#00d4aa" }}>✅ Done</span>}
                 </div>
               </div>
             </div>
 
-            {lessonMode !== "done" && (
-              <div style={{ margin: "18px 0" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: "rgba(255,255,255,.45)", marginBottom: 8 }}>
-                  <span>{lessonMode === "learn" ? "📖 Learn" : "🔄 Review"} — {activeCourseData.title}</span>
-                  <span>{lessonStep + 1} / {activeCourseData.items.length}</span>
+            {mode!=="done" && (
+              <div style={{ margin:"14px 0" }}>
+                <div style={{ display:"flex", justifyContent:"space-between", fontSize:12, color:"rgba(255,255,255,.38)", marginBottom:7 }}>
+                  <span>{mode==="learn"?"📖 Learn":"🔄 Review"}</span>
+                  <span>{step+1} / {activeLesson.items.length}</span>
                 </div>
-                <div className="pbar"><div className="pfill" style={{ width: `${((lessonStep + 1) / activeCourseData.items.length) * 100}%`, background: activeCourseData.color }} /></div>
+                <div className="pbar"><div className="pfill" style={{ width:`${((step+1)/activeLesson.items.length)*100}%`, background:activeLesson.color }}/></div>
               </div>
             )}
 
-            {lessonMode === "done" ? (
-              <div style={{ textAlign: "center", padding: "44px 0" }} className="bounce">
-                <div style={{ fontSize: 72, marginBottom: 14 }}>🎉</div>
-                <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 26, fontWeight: 800 }}>Ausgezeichnet, {userName}!</div>
-                <div style={{ color: "rgba(255,255,255,.5)", margin: "10px 0 4px" }}>Lesson complete! You earned</div>
-                <div style={{ fontSize: 44, fontWeight: 800, fontFamily: "'Syne', sans-serif", color: "#f59e0b", marginBottom: 28 }}>+{activeCourseData.xp} XP 🏆</div>
-                <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
-                  <button className="btn-ghost" onClick={() => setTab("learn")}>More Lessons</button>
-                  <button className="btn-primary" onClick={() => startQuiz("standard")}>Take Quiz 🧠</button>
+            {mode==="done" ? (
+              <div style={{ textAlign:"center", padding:"40px 0" }} className="bounce">
+                <div style={{ fontSize:70, marginBottom:14 }}>🎉</div>
+                <div style={{ fontFamily:"'Syne',sans-serif", fontSize:24, fontWeight:800 }}>Ausgezeichnet, {userName}!</div>
+                <div style={{ color:"rgba(255,255,255,.42)", margin:"9px 0 4px" }}>Lesson complete!</div>
+                <div style={{ fontSize:42, fontWeight:800, fontFamily:"'Syne',sans-serif", color:"#f59e0b", marginBottom:24 }}>+{activeLesson.xp} XP 🏆</div>
+                <div style={{ display:"flex", gap:11, justifyContent:"center", flexWrap:"wrap" }}>
+                  <button className="btn-g" onClick={()=>setTab("learn")}>More Lessons</button>
+                  <button className="btn-p" onClick={()=>startQuiz("standard")}>Take Quiz 🧠</button>
                 </div>
               </div>
-            ) : (
+            ):(
               <>
-                {/* FLASHCARD */}
-                <div className="flashcard" onClick={() => setCardFlipped(f => !f)}>
-                  <div className={`flash-inner ${cardFlipped ? "flipped" : ""}`}>
+                <div className="flash-wrap" onClick={()=>setFlipped(f=>!f)}>
+                  <div className={`flash-inner ${flipped?"flipped":""}`}>
                     <div className="flash-face flash-front">
-                      <div style={{ fontSize: 11, color: "rgba(255,255,255,.3)", textTransform: "uppercase", letterSpacing: 1, marginBottom: 14 }}>
-                        {activeCourseData.level === "Foundation" ? "German" : "German"}
+                      <div style={{ fontSize:10, color:"rgba(255,255,255,.26)", textTransform:"uppercase", letterSpacing:1, marginBottom:12 }}>German</div>
+                      <div style={{ fontFamily:"'Syne',sans-serif", fontSize:Math.min(26, Math.max(16, 400/activeLesson.items[step].de.length))+"px", fontWeight:800, color:activeLesson.color, lineHeight:1.25, marginBottom:10 }}>
+                        {activeLesson.items[step].de}
                       </div>
-                      <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 30, fontWeight: 800, color: activeCourseData.color, marginBottom: 8, lineHeight: 1.2 }}>
-                        {activeCourseData.items[lessonStep].de}
-                      </div>
-                      {activeCourseData.items[lessonStep].extra && (
-                        <div style={{ fontSize: 13, color: "rgba(255,255,255,.3)", marginBottom: 12, fontStyle: "italic" }}>
-                          {activeCourseData.items[lessonStep].extra}
-                        </div>
+                      {activeLesson.items[step].extra && (
+                        <div style={{ fontSize:11, color:"rgba(255,255,255,.26)", marginBottom:12, fontStyle:"italic", lineHeight:1.4 }}>{activeLesson.items[step].extra}</div>
                       )}
-                      <PronounceBtn text={activeCourseData.items[lessonStep].speak || activeCourseData.items[lessonStep].de} />
-                      <div style={{ marginTop: 14, color: "rgba(255,255,255,.2)", fontSize: 12 }}>Tap card to see translation ✨</div>
+                      <div style={{ display:"flex", gap:8, flexWrap:"wrap", justifyContent:"center" }}>
+                        <SpeakBtn text={activeLesson.items[step].speak} />
+                        <SpeakBtn text={activeLesson.items[step].speakSlow} slow />
+                      </div>
+                      <div style={{ marginTop:13, color:"rgba(255,255,255,.16)", fontSize:11 }}>Tap to flip ✨</div>
                     </div>
                     <div className="flash-face flash-back">
-                      <div style={{ fontSize: 11, color: "rgba(0,212,170,.6)", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 }}>English</div>
-                      <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 24, fontWeight: 700, marginBottom: 12, lineHeight: 1.3 }}>
-                        {activeCourseData.items[lessonStep].en}
-                      </div>
-                      <div style={{ fontSize: 13, color: "rgba(255,255,255,.5)", fontStyle: "italic", lineHeight: 1.6, textAlign: "center" }}>
-                        {activeCourseData.items[lessonStep].example}
-                      </div>
+                      <div style={{ fontSize:10, color:"rgba(0,212,170,.55)", textTransform:"uppercase", letterSpacing:1, marginBottom:10 }}>English</div>
+                      <div style={{ fontFamily:"'Syne',sans-serif", fontSize:18, fontWeight:700, lineHeight:1.4, marginBottom:12 }}>{activeLesson.items[step].en}</div>
+                      <div style={{ fontSize:12, color:"rgba(255,255,255,.45)", fontStyle:"italic", lineHeight:1.6 }}>{activeLesson.items[step].example}</div>
                     </div>
                   </div>
                 </div>
 
-                {/* Example sentence always visible */}
-                <div style={{ background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.05)", borderRadius: 14, padding: "13px 16px", marginTop: 16 }}>
-                  <div style={{ fontSize: 11, color: "rgba(255,255,255,.3)", textTransform: "uppercase", letterSpacing: .8, marginBottom: 6 }}>Example</div>
-                  <div style={{ fontSize: 14, color: "rgba(255,255,255,.7)", fontStyle: "italic", marginBottom: 8 }}>
-                    {activeCourseData.items[lessonStep].example}
+                <div style={{ background:"rgba(255,255,255,.025)", border:"1px solid rgba(255,255,255,.05)", borderRadius:13, padding:"12px 15px", marginTop:14 }}>
+                  <div style={{ fontSize:10, color:"rgba(255,255,255,.26)", textTransform:"uppercase", letterSpacing:.8, marginBottom:5 }}>Example sentence</div>
+                  <div style={{ fontSize:14, color:"rgba(255,255,255,.62)", fontStyle:"italic", marginBottom:9, lineHeight:1.55 }}>{activeLesson.items[step].example}</div>
+                  <div style={{ display:"flex", gap:8 }}>
+                    <SpeakBtn text={activeLesson.items[step].speak} size="sm" />
+                    <SpeakBtn text={activeLesson.items[step].speakSlow} slow size="sm" />
                   </div>
-                  <PronounceBtn text={activeCourseData.items[lessonStep].speak || activeCourseData.items[lessonStep].de} size={14} />
                 </div>
 
-                <div style={{ display: "flex", gap: 12, marginTop: 18, justifyContent: "center" }}>
-                  {lessonStep > 0 && (
-                    <button className="btn-ghost" onClick={() => { setLessonStep(s => s - 1); setCardFlipped(false); }}>← Prev</button>
-                  )}
-                  <button className="btn-primary" style={{ flex: 1, maxWidth: 220 }} onClick={nextStep}>
-                    {lessonStep < activeCourseData.items.length - 1 ? "Next →" : lessonMode === "learn" ? "Review 🔄" : "Complete ✅"}
+                <div style={{ display:"flex", gap:11, marginTop:16, justifyContent:"center" }}>
+                  {step>0 && <button className="btn-g" onClick={()=>{setStep(s=>s-1);setFlipped(false);}}>← Prev</button>}
+                  <button className="btn-p" style={{ flex:1, maxWidth:210 }} onClick={nextStep}>
+                    {step<activeLesson.items.length-1?"Next →":mode==="learn"?"Review 🔄":"Complete ✅"}
                   </button>
                 </div>
               </>
@@ -696,464 +645,373 @@ export default function App() {
           </div>
         )}
 
-        {/* ── LEARN TAB ── */}
-        {tab === "learn" && (
+        {/* ── LEARN TAB ──────────────────────────────────────────────────── */}
+        {tab==="learn" && (
           <div className="slide">
-            <div style={{ marginBottom: 22 }}>
-              <div className="section-title">Hallo, {userName}! 🇩🇪</div>
-              <div className="section-sub">{completedCount}/{totalLessons} lessons complete · {xpTotal} XP earned</div>
-              <div className="pbar"><div className="pfill" style={{ width: `${(completedCount / totalLessons) * 100}%`, background: "linear-gradient(90deg, #00d4aa, #06b6d4)" }} /></div>
+            <div style={{ marginBottom:20 }}>
+              <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:800 }}>Hallo, {userName}! 🇩🇪</div>
+              <div style={{ color:"rgba(255,255,255,.38)", fontSize:13, marginTop:3 }}>{completedCount}/{ALL_LESSONS.length} lessons · {xpTotal} XP · 💾 auto-saved</div>
+              <div className="pbar" style={{ marginTop:10 }}><div className="pfill" style={{ width:`${(completedCount/ALL_LESSONS.length)*100}%`, background:"linear-gradient(90deg,#00d4aa,#06b6d4)" }}/></div>
             </div>
 
-            {/* Quick action cards */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 24 }}>
-              {[
-                { label: "Quick Quiz", sub: "12 mixed questions", emoji: "🧠", action: () => startQuiz("standard"), c: "#a78bfa" },
-                { label: "Full Exam", sub: "25 questions · Graded", emoji: "📝", action: () => startQuiz("exam"), c: "#f97316" },
-              ].map(a => (
-                <button key={a.label} onClick={a.action} style={{ background: a.c + "12", border: `1px solid ${a.c}44`, borderRadius: 16, padding: "16px 14px", cursor: "pointer", textAlign: "left", transition: "transform .15s" }}
-                  onMouseEnter={e => e.currentTarget.style.transform = "scale(1.02)"} onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}>
-                  <span style={{ fontSize: 26, display: "block", marginBottom: 8 }}>{a.emoji}</span>
-                  <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, color: "white", fontSize: 15 }}>{a.label}</div>
-                  <div style={{ color: "rgba(255,255,255,.4)", fontSize: 12, marginTop: 3 }}>{a.sub}</div>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:22 }}>
+              {[{label:"Quick Quiz",sub:"12 questions",emoji:"🧠",action:()=>startQuiz("standard"),c:"#a78bfa"},
+                {label:"Full Exam",sub:"25 questions · Graded",emoji:"📝",action:()=>startQuiz("exam"),c:"#f97316"}].map(a=>(
+                <button key={a.label} onClick={a.action}
+                  style={{ background:a.c+"12", border:`1px solid ${a.c}44`, borderRadius:15, padding:"15px 13px", cursor:"pointer", textAlign:"left", transition:"transform .15s" }}
+                  onMouseEnter={e=>e.currentTarget.style.transform="scale(1.02)"} onMouseLeave={e=>e.currentTarget.style.transform="scale(1)"}>
+                  <span style={{ fontSize:24, display:"block", marginBottom:7 }}>{a.emoji}</span>
+                  <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, color:"white", fontSize:14 }}>{a.label}</div>
+                  <div style={{ color:"rgba(255,255,255,.36)", fontSize:12, marginTop:2 }}>{a.sub}</div>
                 </button>
               ))}
             </div>
 
-            {/* FOUNDATIONS */}
-            <div className="section-divider">
-              <span className="level-badge" style={{ background: "#00d4aa22", color: "#00d4aa", fontSize: 13 }}>Foundation</span>
-              <div className="divider-line" />
-              <span style={{ fontSize: 12, color: "rgba(255,255,255,.3)", whiteSpace: "nowrap" }}>Start here</span>
+            <div className="divider">
+              <span style={{ borderRadius:20, padding:"3px 11px", fontSize:12, fontWeight:600, color:"#00d4aa", background:"#00d4aa22" }}>Foundation</span>
+              <div className="divline"/>
+              <span style={{ fontSize:11, color:"rgba(255,255,255,.26)", whiteSpace:"nowrap" }}>Start here</span>
             </div>
-
-            <div style={{ background: "rgba(0,212,170,.06)", border: "1px solid rgba(0,212,170,.15)", borderRadius: 14, padding: "12px 16px", marginBottom: 14, fontSize: 13, color: "rgba(255,255,255,.6)", lineHeight: 1.6 }}>
-              🎓 <strong style={{ color: "#00d4aa" }}>Start here if you're brand new!</strong> These lessons teach the alphabet, sounds, phonics, articles and numbers — before any vocabulary.
+            <div style={{ background:"rgba(0,212,170,.05)", border:"1px solid rgba(0,212,170,.13)", borderRadius:13, padding:"11px 14px", marginBottom:13, fontSize:13, color:"rgba(255,255,255,.52)", lineHeight:1.6 }}>
+              🎓 <strong style={{ color:"#00d4aa" }}>Brand new to German? Start here.</strong> Alphabet → Phonics → Articles → Numbers, before any vocabulary.
             </div>
+            {FOUNDATIONS.map(l=><LessonCard key={l.id} lesson={l} done={!!completedLessons[l.id]} onClick={()=>openLesson(l.id)}/>)}
 
-            {FOUNDATIONS.map(lesson => {
-              const done = !!completedLessons[lesson.id];
-              return (
-                <div key={lesson.id} className="card" onClick={() => startLesson(lesson.id, "foundation")}
-                  style={{ borderColor: done ? lesson.color + "55" : "rgba(255,255,255,0.07)" }}
-                  onMouseEnter={e => { e.currentTarget.style.borderColor = lesson.color + "66"; e.currentTarget.style.boxShadow = `0 6px 24px ${lesson.color}18`; }}
-                  onMouseLeave={e => { e.currentTarget.style.borderColor = done ? lesson.color + "55" : "rgba(255,255,255,0.07)"; e.currentTarget.style.boxShadow = "none"; }}>
-                  <div className="card-top-line" style={{ background: done ? lesson.color : "transparent" }} />
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 13 }}>
-                      <div style={{ width: 48, height: 48, background: lesson.color + "18", borderRadius: 14, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0 }}>
-                        {lesson.emoji}
-                      </div>
-                      <div>
-                        <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 15 }}>{lesson.title}</div>
-                        <div style={{ fontSize: 12, color: "rgba(255,255,255,.4)", marginTop: 3 }}>{lesson.description.slice(0, 55)}...</div>
-                        <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
-                          <span className="level-badge" style={{ background: lesson.color + "22", color: lesson.color, fontSize: 11 }}>{lesson.level}</span>
-                          <span className="xp-badge" style={{ fontSize: 11 }}>+{lesson.xp} XP</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div style={{ fontSize: done ? 22 : 18, color: done ? "#00d4aa" : "rgba(255,255,255,.25)", flexShrink: 0 }}>{done ? "✅" : "→"}</div>
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* VOCABULARY LESSONS by level */}
-            {["A1", "A2", "B1", "B2"].map(lvl => {
-              const lvlLessons = LESSONS.filter(l => l.level === lvl);
-              if (!lvlLessons.length) return null;
+            {["A1","A2","B1","B2"].map(lvl=>{
+              const lvlL = LESSONS.filter(l=>l.level===lvl);
+              if (!lvlL.length) return null;
               return (
                 <div key={lvl}>
-                  <div className="section-divider">
-                    <span className="level-badge" style={{ background: getLevelColor(lvl) + "22", color: getLevelColor(lvl), fontSize: 13 }}>{lvl}</span>
-                    <div className="divider-line" />
+                  <div className="divider">
+                    <span style={{ borderRadius:20, padding:"3px 11px", fontSize:12, fontWeight:600, color:getLvlColor(lvl), background:getLvlColor(lvl)+"22" }}>{lvl}</span>
+                    <div className="divline"/>
                   </div>
-                  {lvlLessons.map(lesson => {
-                    const done = !!completedLessons[lesson.id];
-                    return (
-                      <div key={lesson.id} className="card" onClick={() => startLesson(lesson.id, "lesson")}
-                        style={{ borderColor: done ? lesson.color + "55" : "rgba(255,255,255,0.07)" }}
-                        onMouseEnter={e => { e.currentTarget.style.borderColor = lesson.color + "66"; e.currentTarget.style.boxShadow = `0 6px 24px ${lesson.color}18`; }}
-                        onMouseLeave={e => { e.currentTarget.style.borderColor = done ? lesson.color + "55" : "rgba(255,255,255,0.07)"; e.currentTarget.style.boxShadow = "none"; }}>
-                        <div className="card-top-line" style={{ background: done ? lesson.color : "transparent" }} />
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 13 }}>
-                            <div style={{ width: 48, height: 48, background: lesson.color + "18", borderRadius: 14, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0 }}>
-                              {lesson.emoji}
-                            </div>
-                            <div>
-                              <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 15 }}>{lesson.title}</div>
-                              <div style={{ fontSize: 12, color: "rgba(255,255,255,.4)", marginTop: 3 }}>{lesson.items.length} items · {lesson.xp} XP</div>
-                              <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
-                                <span className="level-badge" style={{ background: lesson.color + "22", color: lesson.color, fontSize: 11 }}>{lesson.level}</span>
-                              </div>
-                            </div>
-                          </div>
-                          <div style={{ fontSize: done ? 22 : 18, color: done ? "#00d4aa" : "rgba(255,255,255,.25)", flexShrink: 0 }}>{done ? "✅" : "→"}</div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {lvlL.map(l=><LessonCard key={l.id} lesson={l} done={!!completedLessons[l.id]} onClick={()=>openLesson(l.id)}/>)}
                 </div>
               );
             })}
           </div>
         )}
 
-        {/* ── PRONUNCIATION TAB ── */}
-        {tab === "pronounce" && (
+        {/* ── SOUNDS TAB ─────────────────────────────────────────────────── */}
+        {tab==="sounds" && (
           <div className="slide">
-            <div className="section-title">Pronunciation Studio 🔊</div>
-            <div className="section-sub" style={{ marginBottom: 20 }}>Tap any letter or pattern to hear it. German pronunciation is consistent — once you learn the rules, you can read anything!</div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:800, marginBottom:4 }}>Pronunciation Studio 🔊</div>
+            <div style={{ color:"rgba(255,255,255,.38)", fontSize:13, marginBottom:20, lineHeight:1.65 }}>
+              Tap any tile or word to hear it. Use Slow for careful pronunciation. German is phonetically consistent — learn the rules once and you can read everything.
+            </div>
 
-            {/* Alphabet grid */}
-            <div className="dash-card" style={{ marginBottom: 14 }}>
-              <div className="dash-title">🔤 The German Alphabet (30 letters)</div>
-              <div className="alphabet-grid">
-                {ALPHABET.map(a => (
-                  <div key={a.letter} className="alpha-item" onClick={() => speak(a.example, 0.75)}
-                    onMouseEnter={e => e.currentTarget.style.borderColor = "#00d4aa44"} onMouseLeave={e => e.currentTarget.style.borderColor = "rgba(255,255,255,.07)"}>
-                    <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 20, fontWeight: 800, color: "#00d4aa" }}>{a.letter}</div>
-                    <div style={{ fontSize: 11, color: "rgba(255,255,255,.45)", marginTop: 4 }}>{a.sound}</div>
-                    <div style={{ fontSize: 10, color: "rgba(255,255,255,.25)", marginTop: 2 }}>{a.ipa}</div>
+            <div className="dash" style={{ marginBottom:13 }}>
+              <div className="dash-t">🔤 The German Alphabet — 30 Letters</div>
+              <div className="alpha-grid">
+                {ALPHABET.map(a=>(
+                  <div key={a.letter} className="alpha-item" onClick={()=>SpeechEngine.speak(a.word,0.75)}>
+                    <div style={{ fontFamily:"'Syne',sans-serif", fontSize:18, fontWeight:800, color:"#00d4aa" }}>{a.letter}</div>
+                    <div style={{ fontSize:10, color:"rgba(255,255,255,.4)", marginTop:3 }}>{a.sound}</div>
+                    <div style={{ fontSize:9, color:"rgba(255,255,255,.2)", marginTop:1 }}>{a.ipa}</div>
+                    <div style={{ fontSize:10, color:"rgba(255,255,255,.32)", marginTop:4 }}>{a.word}</div>
                   </div>
                 ))}
               </div>
-              <div style={{ fontSize: 12, color: "rgba(255,255,255,.3)", marginTop: 10, textAlign: "center" }}>Tap any letter to hear it pronounced 🔊</div>
+              <div style={{ textAlign:"center", fontSize:11, color:"rgba(255,255,255,.22)", marginTop:9 }}>Tap any tile to hear the example word 🔊</div>
             </div>
 
-            {/* Phonics rules */}
-            <div className="dash-card" style={{ marginBottom: 14 }}>
-              <div className="dash-title">🎵 Key Phonics Rules</div>
-              {PHONICS.map(p => (
-                <div key={p.pattern} className="phonics-card" style={{ marginBottom: 10 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 }}>
-                    <div>
-                      <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 22, fontWeight: 800, color: "#a78bfa" }}>{p.pattern}</div>
-                      <div style={{ fontSize: 14, color: "#00d4aa", marginTop: 2 }}>sounds like: <strong>{p.sound}</strong></div>
-                    </div>
-                    <PronounceBtn text={p.examples[0]} />
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, marginBottom:12 }}>🎵 Pronunciation Rules (14 rules)</div>
+            {PHONICS.map(p=>(
+              <div key={p.pattern} className="phonics-card">
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:9 }}>
+                  <div>
+                    <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:800, color:"#a78bfa" }}>{p.pattern}</div>
+                    <div style={{ fontSize:13, color:"#00d4aa", marginTop:2 }}>→ sounds like <strong>"{p.pronunciation}"</strong></div>
                   </div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                    {p.examples.map(ex => (
-                      <button key={ex} onClick={() => speak(ex, 0.75)} style={{ background: "rgba(167,139,250,.1)", border: "1px solid rgba(167,139,250,.25)", borderRadius: 8, padding: "4px 12px", color: "#a78bfa", fontSize: 14, cursor: "pointer", fontFamily: "'Syne', sans-serif", fontWeight: 700 }}>
-                        {ex} 🔊
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ fontSize: 13, color: "rgba(255,255,255,.45)", fontStyle: "italic" }}>💡 {p.tip}</div>
+                  <SpeakBtn text={p.words[0].de} />
                 </div>
-              ))}
-            </div>
+                <div style={{ fontSize:12, color:"rgba(255,255,255,.4)", fontStyle:"italic", marginBottom:10, lineHeight:1.5 }}>💡 {p.tip}</div>
+                <div style={{ display:"flex", gap:7, flexWrap:"wrap" }}>
+                  {p.words.map(w=>(
+                    <button key={w.de} className="word-chip" onClick={()=>SpeechEngine.speak(w.de,0.75)}>
+                      {w.de} <span style={{ fontSize:10, color:"rgba(255,255,255,.38)", fontFamily:"inherit", fontWeight:400 }}>= {w.en}</span> 🔊
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
 
-            {/* Tongue twisters */}
-            <div className="dash-card">
-              <div className="dash-title">🌀 Practice Sentences</div>
-              {[
-                { de: "Ich spreche ein bisschen Deutsch.", en: "I speak a little German." },
-                { de: "Der Zug kommt um acht Uhr.", en: "The train comes at eight o'clock." },
-                { de: "Heute ist das Wetter schön.", en: "Today the weather is beautiful." },
-                { de: "Können Sie das bitte wiederholen?", en: "Can you please repeat that?" },
-                { de: "Ich lerne jeden Tag Deutsch.", en: "I learn German every day." },
-                { de: "Das Buch liegt auf dem Tisch.", en: "The book is on the table." },
-              ].map((s, i) => (
-                <div key={i} style={{ background: "rgba(255,255,255,.03)", border: "1px solid rgba(255,255,255,.06)", borderRadius: 12, padding: "13px 15px", marginBottom: 9 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                    <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 15, fontWeight: 700, color: "#06b6d4", flex: 1 }}>{s.de}</div>
-                    <PronounceBtn text={s.de} size={14} />
-                  </div>
-                  <div style={{ fontSize: 13, color: "rgba(255,255,255,.4)" }}>{s.en}</div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, margin:"18px 0 12px" }}>🗣️ Practice Sentences — Listen & Repeat</div>
+            {[
+              { de:"Ich spreche ein bisschen Deutsch.", en:"I speak a little German." },
+              { de:"Wie heißen Sie? Ich heiße Deric.", en:"What is your name? My name is Deric." },
+              { de:"Der Zug kommt um acht Uhr an.", en:"The train arrives at eight o'clock." },
+              { de:"Heute ist das Wetter sehr schön.", en:"Today the weather is very beautiful." },
+              { de:"Können Sie das bitte wiederholen?", en:"Can you please repeat that?" },
+              { de:"Ich lerne jeden Tag ein bisschen Deutsch.", en:"I learn a little German every day." },
+              { de:"Entschuldigung, wo ist die nächste U-Bahn?", en:"Excuse me, where is the nearest metro?" },
+              { de:"Das schmeckt wirklich sehr lecker!", en:"That really tastes very delicious!" },
+              { de:"Ich verstehe das nicht. Können Sie langsamer sprechen?", en:"I don't understand that. Can you speak slower?" },
+              { de:"Mit freundlichen Grüßen, Deric.", en:"Kind regards, Deric. (email closing)" },
+            ].map((s,i)=>(
+              <div key={i} style={{ background:"rgba(255,255,255,.025)", border:"1px solid rgba(255,255,255,.055)", borderRadius:13, padding:"13px 15px", marginBottom:9 }}>
+                <div style={{ fontFamily:"'Syne',sans-serif", fontSize:14, fontWeight:700, color:"#06b6d4", marginBottom:4 }}>{s.de}</div>
+                <div style={{ fontSize:12, color:"rgba(255,255,255,.36)", marginBottom:9 }}>{s.en}</div>
+                <div style={{ display:"flex", gap:8 }}>
+                  <SpeakBtn text={s.de} size="sm" />
+                  <SpeakBtn text={s.de} slow size="sm" />
                 </div>
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
         )}
 
-        {/* ── QUIZ TAB ── */}
-        {tab === "quiz" && (
+        {/* ── QUIZ TAB ───────────────────────────────────────────────────── */}
+        {tab==="quiz" && (
           <div className="slide">
-            {quizDone ? (
+            {qDone?(
               <div>
-                <div style={{ textAlign: "center", paddingBottom: 24 }}>
-                  <div style={{ fontSize: 62, marginBottom: 12 }}>
-                    {quizScore / quizSet.length >= 0.8 ? "🏆" : quizScore / quizSet.length >= 0.5 ? "👍" : "📚"}
+                <div style={{ textAlign:"center", paddingBottom:22 }}>
+                  <div style={{ fontSize:60, marginBottom:12 }}>{qScore/quizSet.length>=.8?"🏆":qScore/quizSet.length>=.5?"👍":"📚"}</div>
+                  <div style={{ fontFamily:"'Syne',sans-serif", fontSize:24, fontWeight:800 }}>{qType==="exam"?"Exam Results":"Quiz Complete!"}</div>
+                  <div style={{ fontSize:50, fontWeight:800, fontFamily:"'Syne',sans-serif", marginTop:9, color:qScore/quizSet.length>=.8?"#00d4aa":qScore/quizSet.length>=.5?"#f59e0b":"#ff6b6b" }}>
+                    {Math.round((qScore/quizSet.length)*100)}%
                   </div>
-                  <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 26, fontWeight: 800 }}>
-                    {quizType === "exam" ? "Exam Results" : "Quiz Complete!"}
-                  </div>
-                  <div style={{ fontSize: 52, fontWeight: 800, fontFamily: "'Syne', sans-serif", marginTop: 10, color: quizScore / quizSet.length >= 0.8 ? "#00d4aa" : quizScore / quizSet.length >= 0.5 ? "#f59e0b" : "#ff6b6b" }}>
-                    {Math.round((quizScore / quizSet.length) * 100)}%
-                  </div>
-                  <div style={{ color: "rgba(255,255,255,.5)", marginTop: 4 }}>{quizScore} / {quizSet.length} correct</div>
-                  {quizType === "exam" && (
-                    <div style={{ marginTop: 14 }}>
-                      <span style={{ background: "rgba(0,212,170,.15)", color: "#00d4aa", padding: "8px 18px", borderRadius: 20, fontSize: 14, fontWeight: 600 }}>
-                        {getProfLabel(Math.round((quizScore / quizSet.length) * 100))}
-                      </span>
-                    </div>
-                  )}
+                  <div style={{ color:"rgba(255,255,255,.42)", marginTop:4 }}>{qScore} / {quizSet.length} correct</div>
+                  {qType==="exam" && <div style={{ marginTop:13 }}><span style={{ background:prof.color+"22", color:prof.color, padding:"7px 17px", borderRadius:20, fontSize:13, fontWeight:600 }}>{prof.label}</span></div>}
+                  <div style={{ marginTop:10, fontSize:11, color:"rgba(255,255,255,.28)" }}>💾 Result saved to your history</div>
                 </div>
-                <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 16, marginBottom: 12 }}>Answer Review</div>
-                {quizAnswers.map((a, i) => (
-                  <div key={i} style={{ background: a.isCorrect ? "rgba(0,212,170,.07)" : "rgba(255,107,107,.07)", border: `1px solid ${a.isCorrect ? "#00d4aa33" : "#ff6b6b33"}`, borderRadius: 13, padding: "13px 16px", marginBottom: 9, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, marginBottom:11 }}>Answer Review</div>
+                {qAnswers.map((a,i)=>(
+                  <div key={i} style={{ background:a.isCorrect?"rgba(0,212,170,.07)":"rgba(255,107,107,.07)", border:`1px solid ${a.isCorrect?"#00d4aa33":"#ff6b6b33"}`, borderRadius:13, padding:"12px 15px", marginBottom:8, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: 15 }}>{a.q}</div>
-                      {!a.isCorrect && <div style={{ color: "rgba(255,255,255,.4)", fontSize: 13, marginTop: 2 }}>You answered: {a.selected}</div>}
-                      <div style={{ color: "#00d4aa", fontSize: 13, marginTop: 2 }}>✓ {a.correct}</div>
+                      <div style={{ fontWeight:600, fontSize:14 }}>{a.q}</div>
+                      {!a.isCorrect && <div style={{ color:"rgba(255,255,255,.36)", fontSize:12, marginTop:2 }}>You: {a.selected}</div>}
+                      <div style={{ color:"#00d4aa", fontSize:12, marginTop:2 }}>✓ {a.correct}</div>
                     </div>
-                    <span style={{ fontSize: 20 }}>{a.isCorrect ? "✅" : "❌"}</span>
+                    <span style={{ fontSize:20 }}>{a.isCorrect?"✅":"❌"}</span>
                   </div>
                 ))}
-                <div style={{ display: "flex", gap: 12, marginTop: 18 }}>
-                  <button className="btn-ghost" style={{ flex: 1 }} onClick={() => setTab("learn")}>Back to Lessons</button>
-                  <button className="btn-primary" style={{ flex: 1 }} onClick={() => startQuiz(quizType)}>Try Again</button>
+                <div style={{ display:"flex", gap:11, marginTop:16 }}>
+                  <button className="btn-g" style={{ flex:1 }} onClick={()=>setTab("learn")}>Lessons</button>
+                  <button className="btn-p" style={{ flex:1 }} onClick={()=>startQuiz(qType)}>Try Again</button>
                 </div>
               </div>
-            ) : quizSet.length > 0 ? (
+            ):quizSet.length>0?(
               <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
                   <div>
-                    <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 18 }}>{quizType === "exam" ? "📝 Full Exam" : "🧠 Quick Quiz"}</div>
-                    <div style={{ color: "rgba(255,255,255,.4)", fontSize: 13, marginTop: 2 }}>Question {quizIdx + 1} of {quizSet.length}</div>
+                    <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:18 }}>{qType==="exam"?"📝 Full Exam":"🧠 Quick Quiz"}</div>
+                    <div style={{ color:"rgba(255,255,255,.36)", fontSize:12, marginTop:2 }}>Q {qIdx+1} of {quizSet.length}</div>
                   </div>
-                  <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 22, color: "#00d4aa" }}>{quizScore}pts</div>
+                  <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:22, color:"#00d4aa" }}>{qScore}pts</div>
                 </div>
-                <div className="pbar" style={{ marginBottom: 24 }}><div className="pfill" style={{ width: `${(quizIdx / quizSet.length) * 100}%`, background: "linear-gradient(90deg,#00d4aa,#a78bfa)" }} /></div>
+                <div className="pbar" style={{ marginBottom:22 }}><div className="pfill" style={{ width:`${(qIdx/quizSet.length)*100}%`, background:"linear-gradient(90deg,#00d4aa,#a78bfa)" }}/></div>
 
-                <div style={{ background: "#0e0e1a", border: "2px solid rgba(0,212,170,.2)", borderRadius: 20, padding: "26px 20px", marginBottom: 20, textAlign: "center" }}>
-                  <div style={{ fontSize: 12, color: "rgba(255,255,255,.35)", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 }}>What does this mean in English?</div>
-                  <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 32, fontWeight: 800, color: "#00d4aa", marginBottom: 10 }}>{quizSet[quizIdx].question}</div>
-                  <div style={{ display: "flex", justifyContent: "center", gap: 10 }}>
-                    <span style={{ fontSize: 11, color: "rgba(255,255,255,.3)", background: "rgba(255,255,255,.05)", borderRadius: 8, padding: "3px 10px" }}>{quizSet[quizIdx].level}</span>
-                    <PronounceBtn text={quizSet[quizIdx].speak || quizSet[quizIdx].question} size={14} />
+                <div style={{ background:"#0d0d1b", border:"2px solid rgba(0,212,170,.18)", borderRadius:20, padding:"22px 18px", marginBottom:18, textAlign:"center" }}>
+                  <div style={{ fontSize:11, color:"rgba(255,255,255,.28)", textTransform:"uppercase", letterSpacing:1, marginBottom:10 }}>What does this mean in English?</div>
+                  <div style={{ fontFamily:"'Syne',sans-serif", fontSize:28, fontWeight:800, color:"#00d4aa", marginBottom:10, lineHeight:1.3 }}>{quizSet[qIdx].question}</div>
+                  <div style={{ display:"flex", gap:8, justifyContent:"center" }}>
+                    <span style={{ fontSize:11, color:"rgba(255,255,255,.26)", background:"rgba(255,255,255,.05)", borderRadius:8, padding:"3px 9px" }}>{quizSet[qIdx].level}</span>
+                    <SpeakBtn text={quizSet[qIdx].speak||quizSet[qIdx].question} size="sm" />
                   </div>
                 </div>
 
-                <div>
-                  {quizSet[quizIdx].options.map(opt => {
-                    let cls = "quiz-opt";
-                    if (quizSelected !== null) {
-                      if (opt === quizSet[quizIdx].correct) cls += " correct";
-                      else if (opt === quizSelected) cls += " wrong";
-                    }
-                    return (
-                      <button key={opt} className={cls} onClick={() => handleAnswer(opt)}>
-                        {quizSelected !== null && opt === quizSet[quizIdx].correct && "✓ "}
-                        {quizSelected !== null && opt === quizSelected && opt !== quizSet[quizIdx].correct && "✗ "}
-                        {opt}
-                      </button>
-                    );
-                  })}
-                </div>
+                {quizSet[qIdx].options.map(opt=>{
+                  let cls="qopt";
+                  if (qSel!==null){ if(opt===quizSet[qIdx].correct)cls+=" correct"; else if(opt===qSel)cls+=" wrong"; }
+                  return(
+                    <button key={opt} className={cls} onClick={()=>answerQuiz(opt)}>
+                      {qSel!==null&&opt===quizSet[qIdx].correct&&"✓ "}
+                      {qSel!==null&&opt===qSel&&opt!==quizSet[qIdx].correct&&"✗ "}
+                      {opt}
+                    </button>
+                  );
+                })}
 
-                {quizSelected !== null && quizSet[quizIdx].example && (
-                  <div style={{ marginTop: 12, padding: "13px 16px", background: "rgba(255,255,255,.03)", borderRadius: 12, border: "1px solid rgba(255,255,255,.05)", color: "rgba(255,255,255,.6)", fontSize: 14, fontStyle: "italic" }}>
-                    💡 {quizSet[quizIdx].example}
+                {qSel!==null&&quizSet[qIdx].example&&(
+                  <div style={{ marginTop:9, padding:"12px 14px", background:"rgba(255,255,255,.025)", borderRadius:12, border:"1px solid rgba(255,255,255,.05)", color:"rgba(255,255,255,.52)", fontSize:13, fontStyle:"italic" }}>
+                    💡 {quizSet[qIdx].example}
                   </div>
                 )}
               </div>
-            ) : (
-              <div style={{ textAlign: "center", padding: "60px 16px" }}>
-                <div style={{ fontSize: 60, marginBottom: 14 }}>🧠</div>
-                <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 22, fontWeight: 700 }}>Ready to Test Yourself?</div>
-                <div style={{ color: "rgba(255,255,255,.4)", marginTop: 8, marginBottom: 28 }}>Pick a quiz format to begin</div>
-                <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
-                  <button onClick={() => startQuiz("standard")} style={{ background: "rgba(167,139,250,.12)", border: "1px solid rgba(167,139,250,.35)", color: "white", borderRadius: 14, padding: "15px 24px", cursor: "pointer", fontSize: 15, fontFamily: "'DM Sans', sans-serif" }}>🧠 Quick Quiz (12Q)</button>
-                  <button onClick={() => startQuiz("exam")} style={{ background: "rgba(249,115,22,.12)", border: "1px solid rgba(249,115,22,.35)", color: "white", borderRadius: 14, padding: "15px 24px", cursor: "pointer", fontSize: 15, fontFamily: "'DM Sans', sans-serif" }}>📝 Full Exam (25Q)</button>
+            ):(
+              <div style={{ textAlign:"center", padding:"55px 16px" }}>
+                <div style={{ fontSize:58, marginBottom:14 }}>🧠</div>
+                <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:700 }}>Test Your German</div>
+                <div style={{ color:"rgba(255,255,255,.36)", marginTop:7, marginBottom:26 }}>All results are saved to your history permanently</div>
+                <div style={{ display:"flex", gap:11, justifyContent:"center", flexWrap:"wrap" }}>
+                  <button onClick={()=>startQuiz("standard")} style={{ background:"rgba(167,139,250,.1)", border:"1px solid rgba(167,139,250,.28)", color:"white", borderRadius:13, padding:"14px 22px", cursor:"pointer", fontSize:14, fontFamily:"inherit" }}>🧠 Quick Quiz (12Q)</button>
+                  <button onClick={()=>startQuiz("exam")} style={{ background:"rgba(249,115,22,.1)", border:"1px solid rgba(249,115,22,.28)", color:"white", borderRadius:13, padding:"14px 22px", cursor:"pointer", fontSize:14, fontFamily:"inherit" }}>📝 Full Exam (25Q)</button>
                 </div>
               </div>
             )}
           </div>
         )}
 
-        {/* ── PORTFOLIO TAB ── */}
-        {tab === "portfolio" && (
+        {/* ── PORTFOLIO TAB ──────────────────────────────────────────────── */}
+        {tab==="portfolio" && (
           <div className="slide">
-            <div className="section-title">{userName}'s Portfolio 🏅</div>
-            <div className="section-sub" style={{ marginBottom: 20 }}>Your full German learning record</div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:800, marginBottom:3 }}>{userName}'s Portfolio 🏅</div>
+            <div style={{ color:"rgba(255,255,255,.36)", fontSize:13, marginBottom:18 }}>Permanently saved · Never resets unless you choose</div>
 
-            <div style={{ background: "linear-gradient(135deg, #0a2820, #081828)", border: "1px solid rgba(0,212,170,.3)", borderRadius: 20, padding: "22px", marginBottom: 18, position: "relative", overflow: "hidden" }}>
-              <div style={{ position: "absolute", top: -18, right: -18, fontSize: 90, opacity: .06, pointerEvents: "none" }}>🇩🇪</div>
-              <div style={{ fontSize: 12, color: "rgba(0,212,170,.7)", textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Current Level</div>
-              <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 24, fontWeight: 800 }}>{proficiency}</div>
-              <div style={{ color: "rgba(255,255,255,.4)", fontSize: 13, marginTop: 3 }}>Based on {quizHistory.length} quiz{quizHistory.length !== 1 ? "zes" : ""} · {completedCount} lessons done</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginTop: 16 }}>
-                {[{ l: "Avg Score", v: avgScore + "%", c: "#00d4aa" }, { l: "Total XP", v: xpTotal, c: "#f59e0b" }, { l: "Streak", v: "🔥" + streak, c: "#f97316" }].map(s => (
-                  <div key={s.l} style={{ background: "rgba(0,0,0,.35)", borderRadius: 12, padding: "11px", textAlign: "center" }}>
-                    <div style={{ fontSize: 11, color: "rgba(255,255,255,.35)", textTransform: "uppercase", letterSpacing: .4, marginBottom: 3 }}>{s.l}</div>
-                    <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 20, color: s.c }}>{s.v}</div>
+            <div style={{ background:"linear-gradient(135deg,#091f18,#071520)", border:"1px solid rgba(0,212,170,.28)", borderRadius:20, padding:20, marginBottom:16, position:"relative", overflow:"hidden" }}>
+              <div style={{ position:"absolute", top:-16, right:-16, fontSize:88, opacity:.055, pointerEvents:"none" }}>🇩🇪</div>
+              <div style={{ fontSize:11, color:"rgba(0,212,170,.62)", textTransform:"uppercase", letterSpacing:1, marginBottom:5 }}>Your Level</div>
+              <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:800, color:prof.color }}>{prof.label}</div>
+              <div style={{ color:"rgba(255,255,255,.36)", fontSize:12, marginTop:3 }}>{quizHistory.length} quizzes · {completedCount} lessons done</div>
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:9, marginTop:14 }}>
+                {[{l:"Avg Score",v:avgScore+"%",c:"#00d4aa"},{l:"Total XP",v:xpTotal,c:"#f59e0b"},{l:"Streak",v:"🔥"+streak,c:"#f97316"}].map(s=>(
+                  <div key={s.l} style={{ background:"rgba(0,0,0,.35)", borderRadius:11, padding:10, textAlign:"center" }}>
+                    <div style={{ fontSize:10, color:"rgba(255,255,255,.3)", textTransform:"uppercase", letterSpacing:.4, marginBottom:3 }}>{s.l}</div>
+                    <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:18, color:s.c }}>{s.v}</div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 16, marginBottom: 12 }}>Completed Lessons</div>
-            {Object.keys(completedLessons).length === 0
-              ? <div className="empty">Complete your first lesson to build your portfolio! 🎯</div>
-              : [...FOUNDATIONS, ...LESSONS].filter(l => completedLessons[l.id]).map(l => (
-                <div key={l.id} style={{ background: "#0e0e1a", border: `1px solid ${l.color}44`, borderRadius: 14, padding: "14px 18px", marginBottom: 9, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                    <span style={{ fontSize: 22 }}>{l.emoji}</span>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, marginBottom:11 }}>Completed Lessons</div>
+            {Object.keys(completedLessons).length===0
+              ?<div className="empty">Complete your first lesson to build your portfolio! 🎯</div>
+              :ALL_LESSONS.filter(l=>completedLessons[l.id]).map(l=>(
+                <div key={l.id} style={{ background:"#0d0d1b", border:`1px solid ${l.color}44`, borderRadius:13, padding:"12px 16px", marginBottom:8, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                  <div style={{ display:"flex", alignItems:"center", gap:11 }}>
+                    <span style={{ fontSize:21 }}>{l.emoji}</span>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: 15 }}>{l.title}</div>
-                      <div style={{ fontSize: 12, color: "rgba(255,255,255,.4)", marginTop: 2 }}>{l.items.length} items · {l.level}</div>
+                      <div style={{ fontWeight:600, fontSize:14 }}>{l.title}</div>
+                      <div style={{ fontSize:11, color:"rgba(255,255,255,.36)", marginTop:2 }}>{l.items.length} items · {l.level}</div>
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                    <span className="xp-badge">+{l.xp} XP</span>
-                    <span style={{ fontSize: 20 }}>✅</span>
+                  <div style={{ display:"flex", gap:7, alignItems:"center" }}>
+                    <span style={{ background:"linear-gradient(135deg,#f59e0b,#f97316)", color:"#060610", fontWeight:700, borderRadius:20, padding:"2px 9px", fontSize:11, fontFamily:"'Syne',sans-serif" }}>+{l.xp} XP</span>
+                    <span style={{ fontSize:18 }}>✅</span>
                   </div>
                 </div>
               ))
             }
 
-            <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 700, fontSize: 16, margin: "20px 0 12px" }}>Quiz History</div>
-            {quizHistory.length === 0
-              ? <div className="empty">No quizzes yet. Take your first quiz! 🧠</div>
-              : [...quizHistory].reverse().map((q, i) => (
-                <div key={i} style={{ background: "#0e0e1a", border: "1px solid rgba(255,255,255,.07)", borderRadius: 14, padding: "13px 18px", marginBottom: 9, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:15, margin:"18px 0 11px" }}>Quiz History</div>
+            {quizHistory.length===0
+              ?<div className="empty">No quizzes yet — go test yourself! 🧠</div>
+              :[...quizHistory].reverse().map((q,i)=>(
+                <div key={i} style={{ background:"#0d0d1b", border:"1px solid rgba(255,255,255,.065)", borderRadius:13, padding:"12px 16px", marginBottom:8, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                   <div>
-                    <div style={{ fontWeight: 600, fontSize: 15 }}>{q.type === "exam" ? "📝 Exam" : "🧠 Quick Quiz"} · {q.date}</div>
-                    <div style={{ fontSize: 12, color: "rgba(255,255,255,.4)", marginTop: 2 }}>{q.score}/{q.total} correct</div>
+                    <div style={{ fontWeight:600, fontSize:14 }}>{q.type==="exam"?"📝 Exam":"🧠 Quiz"} · {q.date}</div>
+                    <div style={{ fontSize:11, color:"rgba(255,255,255,.36)", marginTop:2 }}>{q.score}/{q.total} correct</div>
                   </div>
-                  <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 800, fontSize: 22, color: q.pct >= 80 ? "#00d4aa" : q.pct >= 50 ? "#f59e0b" : "#ff6b6b" }}>{q.pct}%</div>
+                  <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:800, fontSize:21, color:q.pct>=80?"#00d4aa":q.pct>=50?"#f59e0b":"#ff6b6b" }}>{q.pct}%</div>
                 </div>
               ))
             }
+
+            <div style={{ marginTop:28, background:"rgba(255,107,107,.05)", border:"1px solid rgba(255,107,107,.17)", borderRadius:14, padding:16 }}>
+              <div style={{ fontWeight:600, color:"#ff6b6b", marginBottom:5, fontSize:14 }}>⚠️ Reset Progress</div>
+              <div style={{ fontSize:12, color:"rgba(255,255,255,.38)", marginBottom:12, lineHeight:1.5 }}>Erases ALL progress: lessons, XP, streak, quiz history. Cannot be undone.</div>
+              {!resetOK
+                ?<button onClick={()=>setResetOK(true)} style={{ background:"rgba(255,107,107,.1)", border:"1px solid rgba(255,107,107,.28)", color:"#ff6b6b", borderRadius:10, padding:"9px 18px", cursor:"pointer", fontSize:13, fontFamily:"inherit" }}>Reset All Progress</button>
+                :<div style={{ display:"flex", gap:10 }}>
+                  <button onClick={resetAll} style={{ background:"#ff6b6b", border:"none", color:"white", borderRadius:10, padding:"9px 18px", cursor:"pointer", fontSize:13, fontWeight:700, fontFamily:"inherit" }}>Yes, Reset Everything</button>
+                  <button onClick={()=>setResetOK(false)} className="btn-g" style={{ padding:"9px 18px", fontSize:13 }}>Cancel</button>
+                </div>
+              }
+            </div>
           </div>
         )}
 
-        {/* ── DASHBOARD TAB ── */}
-        {tab === "dashboard" && (
+        {/* ── DASHBOARD TAB ──────────────────────────────────────────────── */}
+        {tab==="dashboard" && (
           <div className="slide">
-            <div className="section-title">Intelligence Panel 📊</div>
-            <div className="section-sub" style={{ marginBottom: 20 }}>{userName}'s German analytics</div>
+            <div style={{ fontFamily:"'Syne',sans-serif", fontSize:22, fontWeight:800, marginBottom:3 }}>Intelligence Panel 📊</div>
+            <div style={{ color:"rgba(255,255,255,.36)", fontSize:13, marginBottom:18 }}>{userName}'s analytics · all data persisted locally</div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:12 }}>
               {[
-                { l: "Proficiency", v: avgScore || Math.round((completedCount / totalLessons) * 55), u: "%", c: "#00d4aa", i: "🎯" },
-                { l: "Total XP", v: xpTotal, u: "", c: "#f59e0b", i: "⭐" },
-                { l: "Lessons Done", v: completedCount, u: `/${totalLessons}`, c: "#06b6d4", i: "✅" },
-                { l: "Quizzes Taken", v: quizHistory.length, u: "", c: "#a78bfa", i: "🧠" },
-              ].map(k => (
-                <div key={k.l} className="kpi-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8, fontSize: 20 }}>{k.i}<span style={{ fontSize: 10, color: "rgba(255,255,255,.25)", alignSelf: "center", textTransform: "uppercase", letterSpacing: .5 }}>KPI</span></div>
-                  <div style={{ fontFamily: "'Syne', sans-serif", fontSize: 28, fontWeight: 800, color: k.c }}>{k.v}<span style={{ fontSize: 15, color: "rgba(255,255,255,.3)" }}>{k.u}</span></div>
-                  <div style={{ fontSize: 12, color: "rgba(255,255,255,.4)", marginTop: 4 }}>{k.l}</div>
+                {l:"Proficiency",v:avgScore||Math.round((completedCount/ALL_LESSONS.length)*55),u:"%",c:"#00d4aa",i:"🎯"},
+                {l:"Total XP",v:xpTotal,u:"",c:"#f59e0b",i:"⭐"},
+                {l:"Lessons Done",v:`${completedCount}/${ALL_LESSONS.length}`,u:"",c:"#06b6d4",i:"✅"},
+                {l:"Quizzes Taken",v:quizHistory.length,u:"",c:"#a78bfa",i:"🧠"},
+              ].map(k=>(
+                <div key={k.l} className="kpi">
+                  <div style={{ display:"flex", justifyContent:"space-between", marginBottom:7, fontSize:19 }}>{k.i}<span style={{ fontSize:9, color:"rgba(255,255,255,.2)", alignSelf:"center", textTransform:"uppercase", letterSpacing:.5 }}>KPI</span></div>
+                  <div style={{ fontFamily:"'Syne',sans-serif", fontSize:26, fontWeight:800, color:k.c }}>{k.v}<span style={{ fontSize:14, color:"rgba(255,255,255,.26)" }}>{k.u}</span></div>
+                  <div style={{ fontSize:11, color:"rgba(255,255,255,.36)", marginTop:3 }}>{k.l}</div>
                 </div>
               ))}
             </div>
 
-            <div className="dash-card">
-              <div className="dash-title">🏆 CEFR Level Tracker</div>
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
-                {["Foundation", "A1", "A2", "B1", "B2", "C1"].map(l => {
-                  
-                  const isActive = proficiency.startsWith(l) || (l === "Foundation" && proficiency.includes("Foundation"));
-                  return (
-                    <div key={l} style={{ flex: 1, textAlign: "center" }}>
-                      <div style={{ height: 8, borderRadius: 4, margin: "0 2px", background: isActive ? getLevelColor(l) : "rgba(255,255,255,.08)", transition: "background .5s" }} />
-                      <div style={{ fontSize: l === "Foundation" ? 8 : 10, marginTop: 5, color: isActive ? getLevelColor(l) : "rgba(255,255,255,.25)", fontWeight: isActive ? 700 : 400 }}>{l === "Foundation" ? "Fund." : l}</div>
+            <div className="dash">
+              <div className="dash-t">🏆 CEFR Level Tracker</div>
+              <div style={{ display:"flex", justifyContent:"space-between", marginBottom:9 }}>
+                {[["Foundation","#00d4aa"],["A1","#06b6d4"],["A2","#84cc16"],["B1","#a78bfa"],["B2","#f97316"],["C1","#ec4899"]].map(([l,c])=>{
+                  const isActive = prof.label.startsWith(l)||(l==="Foundation"&&prof.label.includes("Foundation"));
+                  return(
+                    <div key={l} style={{ flex:1, textAlign:"center" }}>
+                      <div style={{ height:7, borderRadius:4, margin:"0 2px", background:isActive?c:"rgba(255,255,255,.07)", transition:"background .5s" }}/>
+                      <div style={{ fontSize:l==="Foundation"?8:9, marginTop:5, color:isActive?c:"rgba(255,255,255,.2)", fontWeight:isActive?700:400 }}>{l==="Foundation"?"Fund.":l}</div>
                     </div>
                   );
                 })}
               </div>
-              <div style={{ textAlign: "center", fontFamily: "'Syne', sans-serif", fontWeight: 700, color: "#00d4aa", fontSize: 16 }}>{proficiency}</div>
+              <div style={{ textAlign:"center", fontFamily:"'Syne',sans-serif", fontWeight:700, color:prof.color, fontSize:15 }}>{prof.label}</div>
             </div>
 
-            <div className="dash-card">
-              <div className="dash-title">📚 Lesson Progress</div>
-              {[...FOUNDATIONS, ...LESSONS].map(l => (
-                <div key={l.id} style={{ marginBottom: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5, fontSize: 12, color: "rgba(255,255,255,.6)" }}>
-                    <span style={{ display: "flex", gap: 6 }}><span>{l.emoji}</span>{l.title}</span>
-                    <span style={{ color: completedLessons[l.id] ? l.color : "rgba(255,255,255,.25)", fontWeight: 600 }}>{completedLessons[l.id] ? "100%" : "0%"}</span>
+            <div className="dash">
+              <div className="dash-t">📚 Lesson Mastery</div>
+              {ALL_LESSONS.map(l=>(
+                <div key={l.id} style={{ marginBottom:11 }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", marginBottom:5, fontSize:12, color:"rgba(255,255,255,.52)" }}>
+                    <span>{l.emoji} {l.title}</span>
+                    <span style={{ color:completedLessons[l.id]?l.color:"rgba(255,255,255,.2)", fontWeight:600 }}>{completedLessons[l.id]?"100%":"0%"}</span>
                   </div>
-                  <div className="pbar"><div className="pfill" style={{ width: completedLessons[l.id] ? "100%" : "0%", background: l.color }} /></div>
+                  <div className="pbar"><div className="pfill" style={{ width:completedLessons[l.id]?"100%":"0%", background:l.color }}/></div>
                 </div>
               ))}
             </div>
 
-            <div className="dash-card">
-              <div className="dash-title">📈 Quiz Score Trend</div>
-              {quizHistory.length === 0
-                ? <div style={{ textAlign: "center", padding: 20, color: "rgba(255,255,255,.3)", fontSize: 14 }}>Take some quizzes to see your trend!</div>
-                : (
-                  <>
-                    <div style={{ display: "flex", alignItems: "flex-end", gap: 5, height: 110, marginBottom: 8, padding: "0 4px" }}>
-                      {quizHistory.map((q, i) => (
-                        <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3, height: "100%", justifyContent: "flex-end" }}>
-                          <div style={{ fontSize: 10, color: "rgba(255,255,255,.35)" }}>{q.pct}%</div>
-                          <div style={{ width: "100%", minHeight: 4, height: q.pct + "px", borderRadius: "5px 5px 0 0", background: q.pct >= 80 ? "#00d4aa" : q.pct >= 50 ? "#f59e0b" : "#ff6b6b", transition: "height .8s ease" }} />
-                          <div style={{ fontSize: 10 }}>{q.type === "exam" ? "📝" : "🧠"}</div>
-                        </div>
-                      ))}
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "rgba(255,255,255,.3)" }}>
-                      <span>Earliest</span><span>Avg: {avgScore}%</span><span>Latest</span>
-                    </div>
-                  </>
-                )}
+            <div className="dash">
+              <div className="dash-t">📈 Score Trend</div>
+              {quizHistory.length===0
+                ?<div style={{ textAlign:"center", padding:"18px", color:"rgba(255,255,255,.26)", fontSize:13 }}>Take quizzes to see your trend!</div>
+                :<>
+                  <div style={{ display:"flex", alignItems:"flex-end", gap:5, height:105, marginBottom:8, padding:"0 3px" }}>
+                    {quizHistory.map((q,i)=>(
+                      <div key={i} style={{ flex:1, display:"flex", flexDirection:"column", alignItems:"center", gap:3, height:"100%", justifyContent:"flex-end" }}>
+                        <div style={{ fontSize:9, color:"rgba(255,255,255,.3)" }}>{q.pct}%</div>
+                        <div style={{ width:"100%", minHeight:4, height:Math.max(q.pct,4)+"px", borderRadius:"4px 4px 0 0", background:q.pct>=80?"#00d4aa":q.pct>=50?"#f59e0b":"#ff6b6b", transition:"height .7s ease" }}/>
+                        <div style={{ fontSize:9 }}>{q.type==="exam"?"📝":"🧠"}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display:"flex", justifyContent:"space-between", fontSize:10, color:"rgba(255,255,255,.26)" }}>
+                    <span>Earliest</span><span>Average: {avgScore}%</span><span>Latest</span>
+                  </div>
+                </>
+              }
             </div>
 
-            <div className="dash-card">
-              <div className="dash-title">⚡ Quick Stats</div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+            <div className="dash">
+              <div className="dash-t">⚡ Quick Stats</div>
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:9 }}>
                 {[
-                  { l: "Best Score", v: quizHistory.length ? Math.max(...quizHistory.map(q => q.pct)) + "%" : "—", c: "#00d4aa" },
-                  { l: "Exams Done", v: quizHistory.filter(q => q.type === "exam").length, c: "#f97316" },
-                  { l: "Streak Days", v: streak, c: "#ec4899" },
-                  { l: "XP Earned", v: xpTotal, c: "#f59e0b" },
-                  { l: "Completion", v: Math.round((completedCount / totalLessons) * 100) + "%", c: "#06b6d4" },
-                  { l: "Avg Quiz", v: avgScore + "%", c: "#a78bfa" },
-                ].map(s => (
-                  <div key={s.l} style={{ background: "rgba(0,0,0,.3)", borderRadius: 12, padding: "11px 10px", textAlign: "center" }}>
-                    <div style={{ fontFamily: "'Syne', sans-serif", fontWeight: 800, fontSize: 20, color: s.c }}>{s.v}</div>
-                    <div style={{ fontSize: 11, color: "rgba(255,255,255,.35)", marginTop: 3, lineHeight: 1.3 }}>{s.l}</div>
+                  {l:"Best Score",v:quizHistory.length?Math.max(...quizHistory.map(q=>q.pct))+"%":"—",c:"#00d4aa"},
+                  {l:"Exams Done",v:quizHistory.filter(q=>q.type==="exam").length,c:"#f97316"},
+                  {l:"Streak",v:streak+"d",c:"#ec4899"},
+                  {l:"XP Earned",v:xpTotal,c:"#f59e0b"},
+                  {l:"Completion",v:Math.round((completedCount/ALL_LESSONS.length)*100)+"%",c:"#06b6d4"},
+                  {l:"Avg Quiz",v:avgScore+"%",c:"#a78bfa"},
+                ].map(s=>(
+                  <div key={s.l} style={{ background:"rgba(0,0,0,.3)", borderRadius:11, padding:"11px 9px", textAlign:"center" }}>
+                    <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:800, fontSize:19, color:s.c }}>{s.v}</div>
+                    <div style={{ fontSize:10, color:"rgba(255,255,255,.3)", marginTop:3, lineHeight:1.3 }}>{s.l}</div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="dash-card">
-              <div className="dash-title">💡 Personalised Recommendations</div>
-              {completedCount === 0 && (
-                <div className="rec-item" style={{ borderColor: "rgba(0,212,170,.2)", background: "rgba(0,212,170,.06)" }}>
-                  <div className="rec-title" style={{ color: "#00d4aa" }}>🔤 Start with the Alphabet!</div>
-                  <div className="rec-sub">Begin with Foundation lessons — sounds, phonics and articles before vocabulary.</div>
-                </div>
-              )}
-              {completedCount > 0 && completedCount < totalLessons && (
-                <div className="rec-item" style={{ borderColor: "rgba(6,182,212,.2)", background: "rgba(6,182,212,.06)" }}>
-                  <div className="rec-title" style={{ color: "#06b6d4" }}>📖 Keep Going, {userName}!</div>
-                  <div className="rec-sub">{totalLessons - completedCount} lessons remaining. Consistency builds fluency!</div>
-                </div>
-              )}
-              {quizHistory.length < 3 && (
-                <div className="rec-item" style={{ borderColor: "rgba(167,139,250,.2)", background: "rgba(167,139,250,.06)" }}>
-                  <div className="rec-title" style={{ color: "#a78bfa" }}>🧠 Test Your Knowledge</div>
-                  <div className="rec-sub">Take more quizzes to get an accurate proficiency score and track improvement!</div>
-                </div>
-              )}
-              {avgScore > 0 && avgScore < 60 && (
-                <div className="rec-item" style={{ borderColor: "rgba(249,115,22,.2)", background: "rgba(249,115,22,.06)" }}>
-                  <div className="rec-title" style={{ color: "#f97316" }}>🔁 Review Foundation Lessons</div>
-                  <div className="rec-sub">Your score is {avgScore}%. Revisit alphabet and phonics — they unlock everything else!</div>
-                </div>
-              )}
-              {avgScore >= 75 && (
-                <div className="rec-item" style={{ borderColor: "rgba(245,158,11,.2)", background: "rgba(245,158,11,.06)" }}>
-                  <div className="rec-title" style={{ color: "#f59e0b" }}>🏆 Outstanding, {userName}!</div>
-                  <div className="rec-sub">You're at {avgScore}%! Try the Pronunciation Studio to polish your accent.</div>
-                </div>
-              )}
-              {completedCount === totalLessons && (
-                <div className="rec-item" style={{ borderColor: "rgba(0,212,170,.3)", background: "rgba(0,212,170,.08)" }}>
-                  <div className="rec-title" style={{ color: "#00d4aa" }}>🎓 All Lessons Complete!</div>
-                  <div className="rec-sub">Wunderbar, {userName}! Take the Full Exam to get your official proficiency rating.</div>
-                </div>
-              )}
+            <div className="dash">
+              <div className="dash-t">💡 Recommendations for {userName}</div>
+              {completedCount===0&&<div className="rec" style={{ borderColor:"rgba(0,212,170,.18)",background:"rgba(0,212,170,.05)" }}><div style={{ fontWeight:600,color:"#00d4aa",marginBottom:4,fontSize:13 }}>🔤 Start with the Alphabet</div><div style={{ fontSize:12,color:"rgba(255,255,255,.42)",lineHeight:1.5 }}>Go to Foundation → German Alphabet. Sounds first, words second.</div></div>}
+              {completedCount>0&&completedCount<ALL_LESSONS.length&&<div className="rec" style={{ borderColor:"rgba(6,182,212,.18)",background:"rgba(6,182,212,.05)" }}><div style={{ fontWeight:600,color:"#06b6d4",marginBottom:4,fontSize:13 }}>📖 Keep Going, {userName}!</div><div style={{ fontSize:12,color:"rgba(255,255,255,.42)",lineHeight:1.5 }}>{ALL_LESSONS.length-completedCount} lessons left. Daily consistency beats long sessions!</div></div>}
+              {quizHistory.length<3&&<div className="rec" style={{ borderColor:"rgba(167,139,250,.18)",background:"rgba(167,139,250,.05)" }}><div style={{ fontWeight:600,color:"#a78bfa",marginBottom:4,fontSize:13 }}>🧠 Take More Quizzes</div><div style={{ fontSize:12,color:"rgba(255,255,255,.42)",lineHeight:1.5 }}>Need at least 3 quizzes for an accurate proficiency score.</div></div>}
+              {avgScore>0&&avgScore<55&&<div className="rec" style={{ borderColor:"rgba(249,115,22,.18)",background:"rgba(249,115,22,.05)" }}><div style={{ fontWeight:600,color:"#f97316",marginBottom:4,fontSize:13 }}>🔊 Use the Sounds Tab</div><div style={{ fontSize:12,color:"rgba(255,255,255,.42)",lineHeight:1.5 }}>Score is {avgScore}%. Pronunciation rules unlock your reading ability!</div></div>}
+              {avgScore>=75&&<div className="rec" style={{ borderColor:"rgba(245,158,11,.18)",background:"rgba(245,158,11,.05)" }}><div style={{ fontWeight:600,color:"#f59e0b",marginBottom:4,fontSize:13 }}>🏆 Wunderbar, {userName}!</div><div style={{ fontSize:12,color:"rgba(255,255,255,.42)",lineHeight:1.5 }}>Above 75%! Try the Full Exam for your official CEFR rating.</div></div>}
+              {completedCount===ALL_LESSONS.length&&<div className="rec" style={{ borderColor:"rgba(0,212,170,.22)",background:"rgba(0,212,170,.07)" }}><div style={{ fontWeight:600,color:"#00d4aa",marginBottom:4,fontSize:13 }}>🎓 All Lessons Complete!</div><div style={{ fontSize:12,color:"rgba(255,255,255,.42)",lineHeight:1.5 }}>Take the Full Exam to get your final proficiency grade!</div></div>}
             </div>
           </div>
         )}
@@ -1161,15 +1019,9 @@ export default function App() {
 
       {/* BOTTOM NAV */}
       <nav className="bottom-nav">
-        {[
-          { id: "learn", label: "Learn", icon: "📖" },
-          { id: "pronounce", label: "Sounds", icon: "🔊" },
-          { id: "quiz", label: "Quiz", icon: "🧠" },
-          { id: "portfolio", label: "Portfolio", icon: "🏅" },
-          { id: "dashboard", label: "Dashboard", icon: "📊" },
-        ].map(n => (
-          <button key={n.id} className={`nav-btn ${tab === n.id ? "active" : ""}`} onClick={() => { setTab(n.id); if (screen !== "app") setScreen("app"); }}>
-            <span style={{ fontSize: 21 }}>{n.icon}</span>
+        {[{id:"learn",label:"Learn",icon:"📖"},{id:"sounds",label:"Sounds",icon:"🔊"},{id:"quiz",label:"Quiz",icon:"🧠"},{id:"portfolio",label:"Portfolio",icon:"🏅"},{id:"dashboard",label:"Dashboard",icon:"📊"}].map(n=>(
+          <button key={n.id} className={`nav-btn ${tab===n.id?"active":""}`} onClick={()=>setTab(n.id)}>
+            <span style={{ fontSize:21 }}>{n.icon}</span>
             <span>{n.label}</span>
           </button>
         ))}
